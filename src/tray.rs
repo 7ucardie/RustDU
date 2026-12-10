@@ -118,7 +118,9 @@ mod imp {
         }
 
         pub fn icon(builder: TrayIconBuilder) -> Option<TrayIconBuilder> {
-            let icon = Icon::from_rgba(bars_icon(), ICON_SIZE as u32, ICON_SIZE as u32).ok()?;
+            // Two pixels per point: drawn at 18 points, the bars land on whole Retina pixels.
+            let size = ICON_SIZE as u32;
+            let icon = Icon::from_rgba_with_scale(bars_icon(), size, size, 2.0).ok()?;
             Some(builder.with_icon_templated(icon))
         }
 
