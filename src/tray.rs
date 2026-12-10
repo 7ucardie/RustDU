@@ -47,6 +47,7 @@ fn bars_icon() -> Vec<u8> {
 #[cfg(any(target_os = "macos", windows))]
 mod imp {
     use super::*;
+    use std::sync::Arc;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -79,13 +80,13 @@ mod imp {
         // A hidden window gets no frames, so it is brought back from these handlers rather than
         // from the frame loop; quitting also goes through a frame, to close the same way as File › Quit.
         let ctx = cc.egui_ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if event.id.0 == "quit" {
                 request_quit();
             }
             native::show();
             ctx.request_repaint();
-        }));
+        })));
         if cfg!(windows) {
             let ctx = cc.egui_ctx.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
