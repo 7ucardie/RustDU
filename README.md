@@ -101,17 +101,31 @@ size and remote.
 
 **Trash / Recycle Bin**: what is in the bin with size, item count, deletion date and original location.
 Restore (Windows and Linux; macOS keeps Put Back in Finder, Reveal opens the item there), Delete permanently
-and Empty, each behind a confirmation.
+and Empty, each behind a confirmation. Restore is all or nothing: when something already sits where an item
+came from, nothing is restored and the message names what is in the way.
 
 **Inspector** (right): all of the above for the selection, plus octal mode, uid/gid, whether you can write,
-compression savings, and the actions Reveal, Copy path, Open terminal, Scan this folder, Move to…, Move to
-Trash…. With several items selected it shows their combined size and counts.
+compression savings, and the Edit menu's actions for it as buttons: Copy Path, Reveal in Finder (Show in
+Explorer, Show in File Manager), Open Terminal Here, Scan This Folder, Move to…, Move to Trash…. With several
+items selected it shows their combined size and counts. Its text can be selected and copied; the text in
+the tables cannot, so that a click on a name selects its row.
 
 **Selection and file operations**: click selects, ⌘/Ctrl-click adds, Shift-click selects a range, ⌘A / Ctrl+A
-selects all visible rows. Right-click for Reveal, Copy paths, Open terminal, Scan this folder, Move to… (a
-folder picker; across volumes it copies and then deletes) and Move to Trash…, whose dialog also offers
-Delete permanently. Operations run in the background and the tree updates when they finish. Delete or
-Backspace opens the Trash dialog for the selection.
+selects all visible rows. Right-clicking a row selects it (inside the selection, it makes it the item the
+inspector shows) and opens the Edit menu for it: the same items in the same order and groups as in the menu
+bar, an action that does not apply shown disabled. Those are Select All, Copy Path(s), Reveal in Finder,
+Open Terminal Here, Scan This Folder, Expand / Collapse, Move to… (a folder picker; across volumes it copies
+and then deletes) and Move to Trash…, whose dialog also offers Delete permanently. What acts on one item
+(Open Terminal Here, Scan This Folder, Expand / Collapse) is disabled while several are selected; with
+nothing selected, Copy Path and Reveal act on the scanned folder. Operations run in the background and the
+tree updates when they finish. Delete or Backspace opens the Trash dialog for the selection. In the Trash
+view, a right-click offers Reveal, Restore and Delete permanently for that row.
+
+A move never replaces anything: a name that is taken at the destination is refused, and so is a move of a
+folder into itself. Across volumes the original is removed only after everything was copied; if the copy
+fails, what it made is taken away again and the original stays. Symbolic links are moved as links, never
+their targets (on Windows making a link needs Developer Mode or administrator rights; without them the move
+is refused). Pipes, sockets and devices are not copied to another volume: a folder holding one stays put.
 
 Double-click a folder to expand it and a file to reveal it. Drop a folder on the window to scan it.
 ⌘O / Ctrl+O opens a folder, ⌘R / Ctrl+R rescans, ⌘. stops.
@@ -145,9 +159,15 @@ read from `.git/HEAD` and the dirty state is unknown.
 ```sh
 cargo run --release -- ~/some/folder     # scan a folder at once
 cargo run --release                      # open with the last scan, or choose a folder
+cargo run --release -- --patina-module   # as a Patina module: Patina starts it so
 ```
 
-The [documentation](docs/README.md) follows [Diátaxis](https://diataxis.fr/).
+The installed program takes the same argument: `rustdu ~/some/folder`. `rustdu --version` and
+`rustdu --help` print and exit without opening a window (on Windows only when started from a terminal,
+which shows its prompt again before the text).
+
+The [documentation](docs/README.md) follows [Diátaxis](https://diataxis.fr/). What 1.0 will keep
+stable is listed in [Stability](docs/reference/stability.md).
 
 Checks, as CI runs them on Windows, macOS and Linux:
 
@@ -205,20 +225,33 @@ release with checksums and provenance attestations. A tag with a hyphen makes a 
 ```
 src/main.rs        entry point, optional folder argument
 src/lib.rs         the library: `run` for the standalone app, `App::embedded` for a host window
+src/module.rs      the Patina suite's module protocol, the same file in Patina and every module
 src/scan.rs        tree walk (parallel), sizes, permissions per OS, git probe
 src/menu.rs        the menus as data, the row that shows them in the window, the macOS menu bar
 src/gui.rs         window: tree, largest files, git repos, inspector, status bar
 src/cache.rs       the last scan, kept in the user's cache folder for the next launch
 src/tray.rs        menu bar icon on macOS and notification area icon on Windows
+tests/module.rs    runs `rustdu --patina-module` as Patina does: hello, a first frame, a panel, Quit
 assets/            icon (png for macOS and the window, ico for Windows)
 packaging/         macOS .app script and entitlements, Windows Inno Setup installer, Linux .deb and tarball
 ```
 
 RustDU is also a library: the [Patina](https://github.com/7ucardie/Patina) suite shows it as one section of
 its window, next to Redline and Hangar. There the host owns the window, the tray icon and the theme, and
-two extra actions appear on a right-click of a row and in the inspector: "Inspect in Redline" (the processes
-running from, working in or holding a file open in that folder; for a file, the folder it is in) and, on a
-git repository, "Inspect in Hangar" (the project the folder belongs to).
+two extra actions appear in the Edit menu, on a right-click of a row and in the inspector: "Inspect in
+Redline" (the processes running from, working in or holding a file open in that folder; for a file, the
+folder it is in) and "Inspect in Hangar" (the project the folder belongs to; disabled on anything but a git
+repository).
+
+**As a Patina module**: `rustdu --patina-module` runs RustDU without a window or tray icon of its own, for
+Patina to show inside its window. Patina sends it the mouse, the keyboard and its theme over stdin; RustDU
+answers with what it drew, its menus (File, Edit, View, Help) and its links over stdout (the protocol is
+src/module.rs, the same file in Patina and every module). Scans run in RustDU's own process. The folder
+panels of Open Folder… and Move to… are shown by Patina on its window; Patina 0.2.0 cannot show them, and
+there RustDU says "Update Patina to choose files here" instead. A jump from another app to a folder scans
+that folder. RustDU quits when Patina tells it to or goes away. Patina runs a build of your own when its
+settings name it: `module = /path/to/RustDU.app`.
 
 The menus (File, Edit, View, Help) are in the menu bar at the top of the screen on macOS and in a row inside
-the window on Windows and Linux. Inside Patina, RustDU draws no menu: the suite shows them.
+the window on Windows and Linux. Inside Patina, RustDU draws no menu: the suite shows them. Edit holds what
+can be done to the selection, and is also the right-click menu of a row.

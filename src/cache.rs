@@ -2,13 +2,14 @@
 //! The file lives in the user's cache folder, never in the scanned tree.
 
 use crate::scan::{Kind, Node, Tree};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Bump the last byte when the layout below changes: older files are then ignored.
-const MAGIC: &[u8; 8] = b"RUSTDU\0\x01";
+const MAGIC: &[u8; 8] = b"RUSTDU\0\x02";
 
 pub struct Saved {
     pub tree: Tree,
@@ -35,6 +36,41 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+/// A path or name exactly as the system has it: not all of them are valid Unicode, and one that
+/// came back changed would point at nothing, or at another file.
+#[cfg(unix)]
+fn os_bytes(s: &OsStr) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(s).to_vec()
+}
+
+#[cfg(unix)]
+fn os_string(bytes: &[u8]) -> Option<OsString> {
+    Some(std::os::unix::ffi::OsStringExt::from_vec(bytes.to_vec()))
+}
+
+#[cfg(windows)]
+fn os_bytes(s: &OsStr) -> Vec<u8> {
+    std::os::windows::ffi::OsStrExt::encode_wide(s)
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(windows)]
+fn os_string(bytes: &[u8]) -> Option<OsString> {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let wide: Vec<u16> = pairs.iter().map(|p| u16::from_le_bytes(*p)).collect();
+    Some(std::os::windows::ffi::OsStringExt::from_wide(&wide))
+}
+
+fn put_os(out: &mut Vec<u8>, s: &OsStr) {
+    let bytes = os_bytes(s);
+    put(out, bytes.len() as u64);
+    out.extend_from_slice(&bytes);
+}
+
 /// Git details are left out: they are probed again on load, so they are never stale.
 pub fn encode(tree: &Tree, scanned_at: i64, partial: bool) -> Vec<u8> {
     // Only what is still reachable from the root: moved and trashed items stay in `nodes` detached.
@@ -52,7 +88,7 @@ pub fn encode(tree: &Tree, scanned_at: i64, partial: bool) -> Vec<u8> {
     out.extend_from_slice(MAGIC);
     put_signed(&mut out, scanned_at);
     out.push(partial as u8);
-    put_str(&mut out, &tree.root_path.to_string_lossy());
+    put_os(&mut out, tree.root_path.as_os_str());
     put(&mut out, order.len() as u64);
     for &i in &order {
         let n = &tree.nodes[i as usize];
@@ -70,8 +106,12 @@ pub fn encode(tree: &Tree, scanned_at: i64, partial: bool) -> Vec<u8> {
             kind | (n.is_unreadable as u8) << 2
                 | (n.is_skipped as u8) << 3
                 | (n.is_git as u8) << 4
-                | (n.hard_dup as u8) << 5,
+                | (n.hard_dup as u8) << 5
+                | (n.raw_name.is_some() as u8) << 6,
         );
+        if let Some(raw) = &n.raw_name {
+            put_os(&mut out, raw);
+        }
         put(&mut out, n.logical);
         put(&mut out, n.allocated);
         put_signed(&mut out, n.modified);
@@ -120,12 +160,20 @@ impl Reader<'_> {
         u32::try_from(self.num()?).ok()
     }
 
-    fn string(&mut self) -> Option<String> {
+    fn bytes(&mut self) -> Option<&[u8]> {
         let len = usize::try_from(self.num()?).ok()?;
         let end = self.pos.checked_add(len)?;
-        let s = std::str::from_utf8(self.bytes.get(self.pos..end)?).ok()?;
+        let b = self.bytes.get(self.pos..end)?;
         self.pos = end;
-        Some(s.to_string())
+        Some(b)
+    }
+
+    fn string(&mut self) -> Option<String> {
+        Some(std::str::from_utf8(self.bytes()?).ok()?.to_string())
+    }
+
+    fn os(&mut self) -> Option<OsString> {
+        os_string(self.bytes()?)
     }
 }
 
@@ -140,7 +188,7 @@ pub fn decode(bytes: &[u8]) -> Option<Saved> {
     };
     let scanned_at = r.signed()?;
     let partial = r.byte()? != 0;
-    let root_path = PathBuf::from(r.string()?);
+    let root_path = PathBuf::from(r.os()?);
     let count = usize::try_from(r.num()?).ok()?;
     // Every node takes more than a byte, so a count beyond the file size is corrupt, not a huge allocation.
     if count == 0 || count > bytes.len() {
@@ -165,6 +213,7 @@ pub fn decode(bytes: &[u8]) -> Option<Saved> {
             2 => Kind::Symlink,
             _ => Kind::Other,
         };
+        let raw_name = if flags & 64 != 0 { Some(r.os()?) } else { None };
         let logical = r.num()?;
         let allocated = r.num()?;
         let modified = r.signed()?;
@@ -174,6 +223,7 @@ pub fn decode(bytes: &[u8]) -> Option<Saved> {
         }
         nodes.push(Node {
             name,
+            raw_name,
             parent,
             children: Vec::new(),
             kind,
@@ -269,6 +319,7 @@ mod tests {
     fn node(name: &str, parent: Option<u32>, kind: Kind, size: u64) -> Node {
         Node {
             name: name.into(),
+            raw_name: None,
             parent,
             children: Vec::new(),
             kind,
@@ -336,6 +387,29 @@ mod tests {
         assert_eq!((t.nodes[3].kind, t.nodes[3].modified), (Kind::Symlink, -5));
         assert_eq!((t.nodes[2].mode, t.nodes[2].uid), (0o100644, 501));
         assert_eq!(t.path(2), PathBuf::from("/tmp/root/a/één.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_not_unicode_come_back_as_they_were() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"caf\xE9.txt");
+        let mut tree = sample();
+        tree.root_path = PathBuf::from(OsStr::from_bytes(b"/tmp/r\xFFot"));
+        tree.nodes[2].name = raw.to_string_lossy().into_owned();
+        tree.nodes[2].raw_name = Some(raw.to_os_string());
+        let t = decode(&encode(&tree, 1, false)).expect("decodes").tree;
+        assert_eq!(t.root_path, tree.root_path);
+        assert_eq!(t.nodes[2].name, "caf\u{FFFD}.txt");
+        assert_eq!(t.path(2), tree.root_path.join("a").join(raw));
+        assert_eq!(t.nodes[1].raw_name, None);
+    }
+
+    #[test]
+    fn a_cache_of_the_previous_layout_is_ignored() {
+        let mut older = encode(&sample(), 1, false);
+        older[7] -= 1;
+        assert!(decode(&older).is_none());
     }
 
     #[test]
