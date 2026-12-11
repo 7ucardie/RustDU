@@ -277,7 +277,7 @@ pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
             // Linux matches the window to rustdu.desktop by this, for the icon and name in the dock.
             .with_app_id("rustdu")
             .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/disk-explorer.png"))
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/rustdu.png"))
                     .expect("bundled icon is a valid png"),
             ),
         ..Default::default()

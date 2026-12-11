@@ -14,9 +14,9 @@ mkdir -p "$app/MacOS" "$app/Resources" "$work/icon.iconset"
 cp "$bin" "$app/MacOS/rustdu"
 
 for s in 16 32 128 256 512; do
-  sips -z "$s" "$s" "$root/assets/disk-explorer.png" --out "$work/icon.iconset/icon_${s}x${s}.png" >/dev/null
+  sips -z "$s" "$s" "$root/assets/rustdu.png" --out "$work/icon.iconset/icon_${s}x${s}.png" >/dev/null
   d=$((s * 2))
-  sips -z "$d" "$d" "$root/assets/disk-explorer.png" --out "$work/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+  sips -z "$d" "$d" "$root/assets/rustdu.png" --out "$work/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$work/icon.iconset" -o "$app/Resources/rustdu.icns"
 

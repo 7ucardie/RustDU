@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/disk-explorer.png" width="160" alt="Disk Explorer logo"></p>
+<p align="center"><img src="assets/rustdu.png" width="160" alt="RustDU logo"></p>
 
 <h1 align="center">RustDU</h1>
 

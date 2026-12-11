@@ -19,9 +19,9 @@ install -Dm644 "$root/LICENSE" "$tree/share/doc/rustdu/copyright"
 icon="$tree/share/icons/hicolor/512x512/apps/rustdu.png"
 mkdir -p "$(dirname "$icon")"
 if command -v magick >/dev/null 2>&1; then
-  magick "$root/assets/disk-explorer.png" -resize 512x512 "$icon"
+  magick "$root/assets/rustdu.png" -resize 512x512 "$icon"
 elif command -v convert >/dev/null 2>&1; then
-  convert "$root/assets/disk-explorer.png" -resize 512x512 "$icon"
+  convert "$root/assets/rustdu.png" -resize 512x512 "$icon"
 else
   echo "ImageMagick not found: apt-get install imagemagick" >&2
   exit 1
