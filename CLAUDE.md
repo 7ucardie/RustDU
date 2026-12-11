@@ -28,4 +28,7 @@ most Windows-only mistakes.
 - The crate is a library (src/lib.rs) with a thin binary. Patina embeds it with `App::embedded`: anything
   that touches the window, the tray or the theme of the context must be skipped when `embedded` is set, and
   the public names in src/lib.rs are a contract with Patina.
+- A menu item exists once, in `COMMANDS` and `App::menus` (src/gui.rs): the macOS menu bar, the row in the
+  window on Windows and Linux, and Patina all show that data. On macOS a shortcut with ⌘ is delivered by the
+  menu bar, so `handle_input` must not handle it too (`menu::native_delivers`).
 - Comment only the why. Update README.md when a column, action or script changes.

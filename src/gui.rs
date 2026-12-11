@@ -1,5 +1,6 @@
 //! The window: volumes, explorer tree, largest files, git repos, inspector and status bar.
 
+use crate::menu::{self, Menu, MenuItem};
 use crate::scan::{self, GitInfo, Kind, Progress, SizeMode, Tree, Volume};
 use crate::{cache, tray};
 use eframe::egui;
@@ -21,6 +22,12 @@ const STOP_KEY: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Period);
 const SELECT_ALL_KEY: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::A);
+/// Shown next to Move to Trash…; Delete does the same.
+const TRASH_KEY: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Backspace);
+const REDLINE_TIP: &str =
+    "The processes running from, working in or holding a file open in this folder";
+const HANGAR_TIP: &str = "The project this folder belongs to";
 const LARGEST_LIMIT: usize = 500;
 const STALE_SECS: i64 = 365 * 86400;
 const ROW_HEIGHT: f32 = 22.0;
@@ -126,6 +133,71 @@ enum Action {
     AskMove,
 }
 
+/// What a menu item does. `COMMANDS` is the one list of menu ids: `menus` and `menu_action` both go
+/// through it, so an item cannot be shown without being handled.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Command {
+    Open,
+    Rescan,
+    Stop,
+    Quit,
+    SelectAll,
+    CopyPaths,
+    Move,
+    Trash,
+    Inspector,
+    FoldersOnly,
+    Sizes(SizeMode),
+    Theme(&'static str),
+    /// A line of the Help menu: text to read, nothing to do.
+    Info(u8),
+}
+
+const COMMANDS: &[(&str, Command)] = &[
+    ("file.open", Command::Open),
+    ("file.rescan", Command::Rescan),
+    ("file.stop", Command::Stop),
+    ("file.quit", Command::Quit),
+    // Not "edit.select_all": that id is the text-editing item of a menu bar, and this one selects rows.
+    ("edit.select_rows", Command::SelectAll),
+    ("edit.copy_paths", Command::CopyPaths),
+    ("edit.move", Command::Move),
+    ("edit.trash", Command::Trash),
+    ("view.inspector", Command::Inspector),
+    ("view.folders_only", Command::FoldersOnly),
+    ("view.sizes.on_disk", Command::Sizes(SizeMode::OnDisk)),
+    ("view.sizes.logical", Command::Sizes(SizeMode::Logical)),
+    ("view.theme.system", Command::Theme("system")),
+    ("view.theme.dark", Command::Theme("dark")),
+    ("view.theme.light", Command::Theme("light")),
+    ("help.version", Command::Info(0)),
+    ("help.drop", Command::Info(1)),
+    ("help.select", Command::Info(2)),
+    ("help.open", Command::Info(3)),
+    ("help.context", Command::Info(4)),
+];
+
+impl Command {
+    fn from_id(id: &str) -> Option<Self> {
+        COMMANDS.iter().find(|c| c.0 == id).map(|c| c.1)
+    }
+
+    fn id(self) -> &'static str {
+        COMMANDS.iter().find(|c| c.1 == self).map_or("", |c| c.0)
+    }
+
+    fn shortcut(self) -> Option<egui::KeyboardShortcut> {
+        match self {
+            Command::Open => Some(OPEN_KEY),
+            Command::Rescan => Some(RESCAN_KEY),
+            Command::Stop => Some(STOP_KEY),
+            Command::SelectAll => Some(SELECT_ALL_KEY),
+            Command::Trash => Some(TRASH_KEY),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum OpKind {
     Trash,
@@ -217,6 +289,9 @@ pub struct App {
     /// Shown inside another app's window, which owns the tray, the theme and the close button.
     embedded: bool,
     links: Vec<Link>,
+    /// The menu bar at the top of the screen, for the standalone app.
+    #[cfg(target_os = "macos")]
+    native_menu: Option<menu::Native>,
 }
 
 impl App {
@@ -275,6 +350,8 @@ impl App {
             message: String::new(),
             embedded,
             links: Vec::new(),
+            #[cfg(target_os = "macos")]
+            native_menu: None,
         }
     }
 
@@ -337,6 +414,10 @@ pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             apply_theme(&cc.egui_ctx, app.theme);
             app.tray = tray::install(cc);
+            #[cfg(target_os = "macos")]
+            {
+                app.native_menu = Some(menu::Native::new());
+            }
             Ok(Box::new(app))
         }),
     )?;
@@ -1246,6 +1327,14 @@ impl App {
     /// handled when `active` (the section is the one on screen).
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         self.poll();
+        #[cfg(target_os = "macos")]
+        if let Some(mut bar) = self.native_menu.take() {
+            for id in bar.clicked() {
+                self.menu_action(ctx, &id);
+            }
+            bar.set("RustDU", &self.menus());
+            self.native_menu = Some(bar);
+        }
         if active {
             self.handle_input(ctx);
         }
@@ -1282,20 +1371,20 @@ impl App {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_shortcut(&OPEN_KEY)) {
-            self.choose_folder();
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&RESCAN_KEY))
-            && !self.scanning()
-            && let Some(p) = self.root_path.clone()
-        {
-            self.start_scan(p);
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&STOP_KEY)) {
-            self.stop_scan();
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&SELECT_ALL_KEY)) && self.tree.is_some() {
-            self.selected = self.current_list().into_iter().collect();
+        for command in [
+            Command::Open,
+            Command::Rescan,
+            Command::Stop,
+            Command::SelectAll,
+        ] {
+            // On macOS the menu bar takes these keys and hands back the item: handling them here
+            // as well would run the command twice.
+            if let Some(key) = command.shortcut()
+                && !menu::native_delivers(&key)
+                && ctx.input_mut(|i| i.consume_shortcut(&key))
+            {
+                self.menu_action(ctx, command.id());
+            }
         }
         let delete_pressed = ctx.input(|i| {
             !i.modifiers.any()
@@ -1357,136 +1446,160 @@ impl App {
         self.bin_dialog(&ctx);
     }
 
+    /// The menus for the state the app is in now. Cheap: called every frame.
+    pub fn menus(&self) -> Vec<Menu> {
+        let item = |command: Command, label: &str, enabled: bool| MenuItem::Action {
+            id: command.id().to_string(),
+            label: label.to_string(),
+            enabled,
+            checked: None,
+            shortcut: command.shortcut(),
+        };
+        let tick = |command: Command, label: &str, on: bool| MenuItem::Action {
+            id: command.id().to_string(),
+            label: label.to_string(),
+            enabled: true,
+            checked: Some(on),
+            shortcut: None,
+        };
+        let scanning = self.scanning();
+        let has_sel = self.selected.iter().any(|&i| i != 0) && self.op.is_none();
+
+        let mut file = vec![
+            item(Command::Open, "Open Folder…", true),
+            item(
+                Command::Rescan,
+                "Rescan",
+                !scanning && self.root_path.is_some(),
+            ),
+            item(Command::Stop, "Stop Scan", scanning),
+        ];
+        // The host owns the window when embedded, and macOS has Quit in the application menu.
+        if !self.embedded && !cfg!(target_os = "macos") {
+            file.push(MenuItem::Separator);
+            file.push(item(Command::Quit, "Quit", true));
+        }
+        let edit = vec![
+            item(Command::SelectAll, "Select All", true),
+            item(Command::CopyPaths, "Copy Paths", has_sel),
+            MenuItem::Separator,
+            item(Command::Move, "Move to…", has_sel),
+            item(Command::Trash, "Move to Trash…", has_sel),
+        ];
+        let mut view = vec![
+            tick(Command::Inspector, "Inspector", self.show_inspector),
+            tick(Command::FoldersOnly, "Folders only", self.folders_only),
+            MenuItem::Separator,
+            MenuItem::Submenu(Menu {
+                title: "Sizes".into(),
+                items: vec![
+                    tick(
+                        Command::Sizes(SizeMode::OnDisk),
+                        "On disk",
+                        self.size_mode == SizeMode::OnDisk,
+                    ),
+                    tick(
+                        Command::Sizes(SizeMode::Logical),
+                        "Logical",
+                        self.size_mode == SizeMode::Logical,
+                    ),
+                ],
+            }),
+        ];
+        // The host owns the visuals of a shared window.
+        if !self.embedded {
+            view.push(MenuItem::Separator);
+            view.push(MenuItem::Submenu(Menu {
+                title: "Theme".into(),
+                items: [("system", "System"), ("dark", "Dark"), ("light", "Light")]
+                    .into_iter()
+                    .map(|(key, label)| tick(Command::Theme(key), label, self.theme == key))
+                    .collect(),
+            }));
+        }
+        let help = [
+            format!("RustDU {VERSION}"),
+            "Drop a folder on the window to scan it.".to_string(),
+            "Click selects, ⌘/Ctrl-click adds, Shift-click selects a range.".to_string(),
+            "Double-click a folder to expand it, a file to reveal it.".to_string(),
+            "Right-click for Move, Trash and more.".to_string(),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| item(Command::Info(i as u8), text, false))
+        .collect();
+        [
+            ("File", file),
+            ("Edit", edit),
+            ("View", view),
+            ("Help", help),
+        ]
+        .into_iter()
+        .map(|(title, items)| Menu {
+            title: title.to_string(),
+            items,
+        })
+        .collect()
+    }
+
+    /// Does what the item with this id does. Unknown ids are ignored.
+    pub fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(command) = Command::from_id(id) else {
+            return;
+        };
+        match command {
+            Command::Open => self.choose_folder(),
+            Command::Rescan => {
+                if !self.scanning()
+                    && let Some(p) = self.root_path.clone()
+                {
+                    self.start_scan(p);
+                }
+            }
+            Command::Stop => self.stop_scan(),
+            Command::Quit => {
+                if !self.embedded {
+                    tray::request_quit();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Command::SelectAll => self.selected = self.current_list().into_iter().collect(),
+            Command::CopyPaths => self.apply(Action::CopyPaths, ctx),
+            Command::Move => self.ask_move(),
+            Command::Trash => self.apply(Action::AskTrash, ctx),
+            Command::Inspector => self.show_inspector = !self.show_inspector,
+            Command::FoldersOnly => {
+                self.folders_only = !self.folders_only;
+                self.rows_dirty = true;
+            }
+            Command::Sizes(mode) => {
+                if self.size_mode != mode {
+                    self.size_mode = mode;
+                    self.size_mode_changed();
+                }
+            }
+            Command::Theme(key) => {
+                if !self.embedded {
+                    self.theme = key;
+                    apply_theme(ctx, key);
+                }
+            }
+            Command::Info(_) => {}
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let scanning = self.scanning();
         let ctx = ui.ctx().clone();
         egui::Panel::top("top").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new("Open Folder…")
-                                .shortcut_text(ctx.format_shortcut(&OPEN_KEY)),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.choose_folder();
-                    }
-                    if ui
-                        .add_enabled(
-                            !scanning && self.root_path.is_some(),
-                            egui::Button::new("Rescan")
-                                .shortcut_text(ctx.format_shortcut(&RESCAN_KEY)),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(p) = self.root_path.clone() {
-                            self.start_scan(p);
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            scanning,
-                            egui::Button::new("Stop Scan")
-                                .shortcut_text(ctx.format_shortcut(&STOP_KEY)),
-                        )
-                        .clicked()
-                    {
-                        self.stop_scan();
-                    }
-                    if !self.embedded {
-                        ui.separator();
-                        if ui.button("Quit").clicked() {
-                            tray::request_quit();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    let has_sel = self.selected.iter().any(|&i| i != 0) && self.op.is_none();
-                    if ui
-                        .add(
-                            egui::Button::new("Select All")
-                                .shortcut_text(ctx.format_shortcut(&SELECT_ALL_KEY)),
-                        )
-                        .clicked()
-                    {
-                        self.selected = self.current_list().into_iter().collect();
-                    }
-                    if ui
-                        .add_enabled(has_sel, egui::Button::new("Copy Paths"))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(t) = &self.tree {
-                            let text: Vec<String> = self
-                                .selected
-                                .iter()
-                                .map(|&i| t.path(i).display().to_string())
-                                .collect();
-                            ctx.copy_text(text.join("\n"));
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(has_sel, egui::Button::new("Move to…"))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.ask_move();
-                    }
-                    if ui
-                        .add_enabled(
-                            has_sel,
-                            egui::Button::new("Move to Trash…").shortcut_text("⌫"),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.confirm_trash = true;
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    ui.checkbox(&mut self.show_inspector, "Inspector");
-                    if ui
-                        .checkbox(&mut self.folders_only, "Folders only")
-                        .changed()
-                    {
-                        self.rows_dirty = true;
-                    }
-                    ui.separator();
-                    ui.label("Sizes");
-                    for (mode, label) in [
-                        (SizeMode::OnDisk, "On disk"),
-                        (SizeMode::Logical, "Logical"),
-                    ] {
-                        if ui.radio_value(&mut self.size_mode, mode, label).changed() {
-                            self.size_mode_changed();
-                        }
-                    }
-                    // The host owns the visuals of a shared window.
-                    if !self.embedded {
-                        ui.separator();
-                        ui.label("Theme");
-                        for (key, label) in
-                            [("system", "System"), ("dark", "Dark"), ("light", "Light")]
-                        {
-                            if ui.radio_value(&mut self.theme, key, label).changed() {
-                                apply_theme(ui.ctx(), key);
-                            }
-                        }
-                    }
-                });
-                ui.menu_button("Help", |ui| {
-                    ui.label(format!("RustDU {VERSION}"));
-                    ui.weak("Drop a folder on the window to scan it.");
-                    ui.weak("Click selects, ⌘/Ctrl-click adds, Shift-click selects a range.");
-                    ui.weak("Double-click a folder to expand it, a file to reveal it.");
-                    ui.weak("Right-click for Move, Trash and more.");
-                });
-            });
+            // macOS has the menus in the menu bar at the top of the screen, and inside another
+            // app's window the host shows them.
+            if !self.embedded && !cfg!(target_os = "macos") {
+                let menus = self.menus();
+                if let Some(id) = menu::show(ui, &menus) {
+                    self.menu_action(&ctx, &id);
+                }
+            }
             ui.horizontal(|ui| {
                 if ui
                     .button("Open Folder…")
@@ -2384,10 +2497,10 @@ impl App {
                             action = Some(Action::ScanFolder(idx));
                         }
                         if embedded && !multi {
-                            if ui.button("Processes using this folder").clicked() {
+                            if ui.button("Inspect in Redline").on_hover_text(REDLINE_TIP).clicked() {
                                 action = Some(Action::LinkProcesses(idx));
                             }
-                            if n.is_dir() && n.is_git && ui.button("Open project in Hangar").clicked() {
+                            if n.is_dir() && n.is_git && ui.button("Inspect in Hangar").on_hover_text(HANGAR_TIP).clicked() {
                                 action = Some(Action::LinkProject(idx));
                             }
                         }
@@ -2588,11 +2701,21 @@ fn row_interactions(
             }
         }
         if embedded && n == 1 {
-            if ui.button("Processes using this folder").clicked() {
+            if ui
+                .button("Inspect in Redline")
+                .on_hover_text(REDLINE_TIP)
+                .clicked()
+            {
                 actions.push(Action::LinkProcesses(idx));
                 ui.close();
             }
-            if is_dir && node.is_git && ui.button("Open project in Hangar").clicked() {
+            if is_dir
+                && node.is_git
+                && ui
+                    .button("Inspect in Hangar")
+                    .on_hover_text(HANGAR_TIP)
+                    .clicked()
+            {
                 actions.push(Action::LinkProject(idx));
                 ui.close();
             }
@@ -3065,6 +3188,99 @@ fn open_terminal(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn menu_ids(menus: &[Menu]) -> Vec<String> {
+        fn walk(items: &[MenuItem], out: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    MenuItem::Action { id, .. } => out.push(id.clone()),
+                    MenuItem::Submenu(sub) => walk(&sub.items, out),
+                    MenuItem::Separator => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for menu in menus {
+            walk(&menu.items, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn menu_ids_are_unique_and_all_handled() {
+        let listed: HashSet<&str> = COMMANDS.iter().map(|c| c.0).collect();
+        assert_eq!(listed.len(), COMMANDS.len(), "an id is listed twice");
+        for (id, command) in COMMANDS {
+            assert_eq!(command.id(), *id, "two ids for one command");
+            assert_eq!(Command::from_id(id), Some(*command));
+        }
+        for embedded in [false, true] {
+            let ids = menu_ids(&App::new(embedded).menus());
+            let unique: HashSet<&String> = ids.iter().collect();
+            assert_eq!(unique.len(), ids.len());
+            for id in &ids {
+                assert!(
+                    Command::from_id(id).is_some(),
+                    "{id} is shown but not handled"
+                );
+            }
+        }
+        assert_eq!(Command::from_id("file.nope"), None);
+    }
+
+    #[test]
+    fn embedded_menus_leave_out_quit_and_theme() {
+        let standalone = menu_ids(&App::new(false).menus());
+        let embedded = menu_ids(&App::new(true).menus());
+        assert!(standalone.iter().any(|id| id == "view.theme.dark"));
+        // macOS has Quit in the application menu, which is not part of `menus`.
+        assert_eq!(
+            standalone.iter().any(|id| id == "file.quit"),
+            !cfg!(target_os = "macos")
+        );
+        assert!(
+            !embedded
+                .iter()
+                .any(|id| id == "file.quit" || id.starts_with("view.theme"))
+        );
+        assert!(embedded.iter().any(|id| id == "view.sizes.logical"));
+    }
+
+    #[test]
+    fn menu_items_follow_the_state_and_act_on_it() {
+        let mut app = App::new(true);
+        let ctx = egui::Context::default();
+        let find = |app: &App, wanted: &str| {
+            fn walk(items: &[MenuItem], wanted: &str) -> Option<MenuItem> {
+                items.iter().find_map(|item| match item {
+                    MenuItem::Action { id, .. } if id == wanted => Some(item.clone()),
+                    MenuItem::Submenu(sub) => walk(&sub.items, wanted),
+                    _ => None,
+                })
+            }
+            app.menus()
+                .iter()
+                .find_map(|m| walk(&m.items, wanted))
+                .expect("item is in the menus")
+        };
+        let state = |item: MenuItem| match item {
+            MenuItem::Action {
+                enabled, checked, ..
+            } => (enabled, checked),
+            _ => unreachable!(),
+        };
+        // Nothing scanned yet: nothing to rescan, stop or move.
+        assert_eq!(state(find(&app, "file.rescan")), (false, None));
+        assert_eq!(state(find(&app, "file.stop")), (false, None));
+        assert_eq!(state(find(&app, "edit.trash")), (false, None));
+        assert_eq!(state(find(&app, "view.inspector")), (true, Some(true)));
+        app.menu_action(&ctx, "view.inspector");
+        assert_eq!(state(find(&app, "view.inspector")), (true, Some(false)));
+        app.menu_action(&ctx, "view.sizes.logical");
+        assert_eq!(state(find(&app, "view.sizes.logical")), (true, Some(true)));
+        assert_eq!(state(find(&app, "view.sizes.on_disk")), (true, Some(false)));
+        app.menu_action(&ctx, "no.such.item");
+    }
 
     #[test]
     fn links_are_queued_until_taken() {

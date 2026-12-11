@@ -3,7 +3,9 @@
 
 mod cache;
 mod gui;
+pub mod menu;
 mod scan;
 mod tray;
 
 pub use gui::{App, Link, run};
+pub use menu::{Menu, MenuItem};

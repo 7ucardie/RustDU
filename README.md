@@ -123,7 +123,7 @@ date. Starting with a folder argument scans that folder instead.
 
 **Menu bar and tray**: RustDU puts an icon in the macOS menu bar and the Windows notification area.
 Closing the window hides the app and keeps the scan in memory; the icon's menu shows the window again or
-quits, and on Windows a left click on the icon shows it too. File › Quit (and ⌘Q on macOS) quit as usual.
+quits, and on Windows a left click on the icon shows it too. File › Quit (RustDU › Quit or ⌘Q on macOS) quits as usual.
 On Linux there is no tray icon: closing the window quits.
 
 **Linux**: Reveal asks the file manager to select the item (over D-Bus, as Nautilus, Dolphin, Nemo and
@@ -206,6 +206,7 @@ release with checksums and provenance attestations. A tag with a hyphen makes a 
 src/main.rs        entry point, optional folder argument
 src/lib.rs         the library: `run` for the standalone app, `App::embedded` for a host window
 src/scan.rs        tree walk (parallel), sizes, permissions per OS, git probe
+src/menu.rs        the menus as data, the row that shows them in the window, the macOS menu bar
 src/gui.rs         window: tree, largest files, git repos, inspector, status bar
 src/cache.rs       the last scan, kept in the user's cache folder for the next launch
 src/tray.rs        menu bar icon on macOS and notification area icon on Windows
@@ -215,5 +216,9 @@ packaging/         macOS .app script and entitlements, Windows Inno Setup instal
 
 RustDU is also a library: the [Patina](https://github.com/7ucardie/Patina) suite shows it as one section of
 its window, next to Redline and Hangar. There the host owns the window, the tray icon and the theme, and
-two extra actions appear on a folder: "Processes using this folder" (Redline) and, for a git repository,
-"Open project in Hangar".
+two extra actions appear on a right-click of a row and in the inspector: "Inspect in Redline" (the processes
+running from, working in or holding a file open in that folder; for a file, the folder it is in) and, on a
+git repository, "Inspect in Hangar" (the project the folder belongs to).
+
+The menus (File, Edit, View, Help) are in the menu bar at the top of the screen on macOS and in a row inside
+the window on Windows and Linux. Inside Patina, RustDU draws no menu: the suite shows them.
