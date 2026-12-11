@@ -1,0 +1,27 @@
+name: Feature request
+description: A column, view or action RustDU should have
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The situation you are in, not yet the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: What RustDU should show or do, and where in the window.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Which systems does it concern
+      multiple: true
+      options:
+        - Windows
+        - macOS
+        - Linux
