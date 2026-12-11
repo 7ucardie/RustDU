@@ -1,6 +1,7 @@
 //! The window: volumes, explorer tree, largest files, git repos, inspector and status bar.
 
 use crate::menu::{self, Menu, MenuItem};
+use crate::module;
 use crate::scan::{self, GitInfo, Kind, Progress, SizeMode, Tree, Volume};
 use crate::{cache, tray};
 use eframe::egui;
@@ -28,6 +29,27 @@ const TRASH_KEY: egui::KeyboardShortcut =
 const REDLINE_TIP: &str =
     "The processes running from, working in or holding a file open in this folder";
 const HANGAR_TIP: &str = "The project this folder belongs to";
+const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(windows) {
+    "Show in Explorer"
+} else {
+    "Show in File Manager"
+};
+/// The names the answers of the file panels come back under (`module::answer`).
+const OPEN_PANEL: &str = "open";
+const MOVE_PANEL: &str = "move";
+/// The items of the Edit menu the inspector shows as buttons: what acts on the item it shows.
+const INSPECTOR_ITEMS: [&str; 8] = [
+    "edit.copy_paths",
+    "edit.reveal",
+    "edit.terminal",
+    "edit.scan_folder",
+    "edit.redline",
+    "edit.hangar",
+    "edit.move",
+    "edit.trash",
+];
 const LARGEST_LIMIT: usize = 500;
 const STALE_SECS: i64 = 365 * 86400;
 const ROW_HEIGHT: f32 = 22.0;
@@ -121,7 +143,15 @@ pub enum Link {
 
 enum Action {
     Toggle(u32),
-    Select { idx: u32, toggle: bool, range: bool },
+    Select {
+        idx: u32,
+        toggle: bool,
+        range: bool,
+    },
+    /// The item the inspector shows and single-item actions act on, within the selection.
+    Anchor(u32),
+    /// An item of a right-click menu or an inspector button: the Edit menu's item with this id.
+    Menu(String),
     Reveal(u32),
     CopyPaths,
     Terminal(u32),
@@ -130,7 +160,6 @@ enum Action {
     LinkProcesses(u32),
     LinkProject(u32),
     AskTrash,
-    AskMove,
 }
 
 /// What a menu item does. `COMMANDS` is the one list of menu ids: `menus` and `menu_action` both go
@@ -143,6 +172,12 @@ enum Command {
     Quit,
     SelectAll,
     CopyPaths,
+    Reveal,
+    Terminal,
+    ScanFolder,
+    Expand,
+    Redline,
+    Hangar,
     Move,
     Trash,
     Inspector,
@@ -161,6 +196,12 @@ const COMMANDS: &[(&str, Command)] = &[
     // Not "edit.select_all": that id is the text-editing item of a menu bar, and this one selects rows.
     ("edit.select_rows", Command::SelectAll),
     ("edit.copy_paths", Command::CopyPaths),
+    ("edit.reveal", Command::Reveal),
+    ("edit.terminal", Command::Terminal),
+    ("edit.scan_folder", Command::ScanFolder),
+    ("edit.expand", Command::Expand),
+    ("edit.redline", Command::Redline),
+    ("edit.hangar", Command::Hangar),
     ("edit.move", Command::Move),
     ("edit.trash", Command::Trash),
     ("view.inspector", Command::Inspector),
@@ -286,6 +327,9 @@ pub struct App {
     bin_op: Option<BinOp>,
     bin_confirm: Option<BinConfirm>,
     message: String,
+    /// The items Move to… was asked for, with the generation of their tree, until the folder
+    /// panel answers: as a module that is a later frame, and the selection may have changed.
+    pending_move: Option<(u64, Vec<(u32, PathBuf)>)>,
     /// Shown inside another app's window, which owns the tray, the theme and the close button.
     embedded: bool,
     links: Vec<Link>,
@@ -348,6 +392,7 @@ impl App {
             bin_op: None,
             bin_confirm: None,
             message: String::new(),
+            pending_move: None,
             embedded,
             links: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -424,6 +469,48 @@ pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// RustDU as a module of the Patina window: this process draws, Patina shows what it drew.
+/// Returns when Patina says Quit or goes away.
+pub fn serve_module() -> std::io::Result<()> {
+    module::serve("RustDU", VERSION, App::embedded)
+}
+
+impl module::Module for App {
+    fn logic(&mut self, ctx: &egui::Context, active: bool) {
+        App::logic(self, ctx, active);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        App::ui(self, ui);
+    }
+
+    fn menus(&self) -> Vec<Menu> {
+        App::menus(self)
+    }
+
+    fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
+        App::menu_action(self, ctx, id);
+    }
+
+    fn take_links(&mut self) -> Vec<module::Link> {
+        App::take_links(self)
+            .into_iter()
+            .map(|link| match link {
+                Link::Processes(folder) => module::Link::Processes(folder),
+                Link::Project(folder) => module::Link::Project(folder),
+            })
+            .collect()
+    }
+
+    fn open(&mut self, request: module::Request) {
+        match request {
+            module::Request::Folder(folder) => self.open_folder(folder),
+            // RustDU has no search to put it in, and knows folders, not processes.
+            module::Request::Search(_) | module::Request::Pid(_) => {}
+        }
+    }
+}
+
 // MARK: scanning and state
 
 impl App {
@@ -435,14 +522,14 @@ impl App {
         self.scanning() || self.op.is_some() || self.bin_op.is_some()
     }
 
-    fn choose_folder(&mut self) {
-        let mut dialog = rfd::FileDialog::new().set_title("Choose a folder to scan");
+    /// The system's folder panel: on its own RustDU's window waits for it, as a module Patina
+    /// shows it. Either way the folder comes back in `logic`.
+    fn choose_folder(&mut self, ctx: &egui::Context) {
+        let mut dialog = module::Dialog::folder(OPEN_PANEL, "Choose a folder to scan");
         if let Some(p) = &self.root_path {
-            dialog = dialog.set_directory(p);
+            dialog = dialog.directory(p.clone());
         }
-        if let Some(p) = dialog.pick_folder() {
-            self.start_scan(p);
-        }
+        module::ask(ctx, dialog);
     }
 
     fn start_scan(&mut self, path: PathBuf) {
@@ -605,10 +692,11 @@ impl App {
     }
 
     fn apply(&mut self, action: Action, ctx: &egui::Context) {
-        if let Action::ScanPath(p) = action {
-            self.start_scan(p);
-            return;
-        }
+        let action = match action {
+            Action::ScanPath(p) => return self.start_scan(p),
+            Action::Menu(id) => return self.menu_action(ctx, &id),
+            other => other,
+        };
         let Some(tree) = &self.tree else { return };
         match action {
             Action::Toggle(i) => {
@@ -640,13 +728,18 @@ impl App {
                 }
                 self.anchor = Some(idx);
             }
+            Action::Anchor(idx) => self.anchor = Some(idx),
             Action::Reveal(i) => reveal(&tree.path(i)),
             Action::CopyPaths => {
-                let text: Vec<String> = self
-                    .selected
-                    .iter()
-                    .map(|&i| tree.path(i).display().to_string())
-                    .collect();
+                // Nothing selected: the inspector shows the scanned folder, and that is copied.
+                let text: Vec<String> = if self.selected.is_empty() {
+                    vec![tree.path(0).display().to_string()]
+                } else {
+                    self.selected
+                        .iter()
+                        .map(|&i| tree.path(i).display().to_string())
+                        .collect()
+                };
                 ctx.copy_text(text.join("\n"));
             }
             Action::Terminal(i) => open_terminal(&tree.folder_of(i)),
@@ -665,8 +758,7 @@ impl App {
                     self.confirm_trash = true;
                 }
             }
-            Action::AskMove => self.ask_move(),
-            Action::ScanPath(_) => {}
+            Action::ScanPath(_) | Action::Menu(_) => {}
         }
     }
 
@@ -686,9 +778,9 @@ impl App {
             .collect()
     }
 
-    fn ask_move(&mut self) {
+    fn ask_move(&mut self, ctx: &egui::Context) {
         let targets = self.operation_targets();
-        if targets.is_empty() || self.op.is_some() {
+        if targets.is_empty() || self.op.is_some() || self.pending_move.is_some() {
             return;
         }
         let title = if targets.len() == 1 {
@@ -703,21 +795,37 @@ impl App {
         } else {
             format!("Move {} items to…", targets.len())
         };
-        let mut dialog = rfd::FileDialog::new().set_title(title);
+        let mut dialog = module::Dialog::folder(MOVE_PANEL, &title);
         if let Some(p) = &self.root_path {
-            dialog = dialog.set_directory(p);
+            dialog = dialog.directory(p.clone());
         }
-        if let Some(dest) = dialog.pick_folder() {
-            if targets.iter().any(|(_, p)| dest.starts_with(p)) {
-                self.message = "The destination is inside an item being moved.".into();
-                return;
-            }
-            self.start_op(OpKind::Move(dest));
+        self.pending_move = Some((self.generation, targets));
+        module::ask(ctx, dialog);
+    }
+
+    /// The answer of the Move to… panel: the items it was asked for go there, unless the tree
+    /// they belong to was replaced or another operation started meanwhile.
+    fn move_chosen(&mut self, dest: Option<PathBuf>) {
+        let (Some((generation, targets)), Some(dest)) = (self.pending_move.take(), dest) else {
+            return;
+        };
+        if generation != self.generation {
+            self.message = "Nothing was moved: another scan replaced the items.".into();
+        } else if self.op.is_some() {
+            self.message = "Wait for the current file operation to finish.".into();
+        } else if targets.iter().any(|(_, p)| dest.starts_with(p)) {
+            self.message = "The destination is inside an item being moved.".into();
+        } else {
+            self.run_op(targets, OpKind::Move(dest));
         }
     }
 
     fn start_op(&mut self, kind: OpKind) {
         let targets = self.operation_targets();
+        self.run_op(targets, kind);
+    }
+
+    fn run_op(&mut self, targets: Vec<(u32, PathBuf)>, kind: OpKind) {
         if targets.is_empty() {
             return;
         }
@@ -997,6 +1105,8 @@ impl App {
         let mut reveal_path: Option<PathBuf> = None;
         let mut menu_action: Option<(usize, BinConfirm, bool)> = None; // (row, kind, restore)
         let Self { bin, bin_sel, .. } = self;
+        // Clicks on a name go to its row, as in the explorer.
+        ui.style_mut().interaction.selectable_labels = false;
         TableBuilder::new(ui)
             .id_salt("bin")
             .striped(true)
@@ -1327,6 +1437,12 @@ impl App {
     /// handled when `active` (the section is the one on screen).
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         self.poll();
+        if let Some(Some(folder)) = module::answer(ctx, OPEN_PANEL) {
+            self.start_scan(folder);
+        }
+        if let Some(dest) = module::answer(ctx, MOVE_PANEL) {
+            self.move_chosen(dest);
+        }
         #[cfg(target_os = "macos")]
         if let Some(mut bar) = self.native_menu.take() {
             for id in bar.clicked() {
@@ -1463,7 +1579,6 @@ impl App {
             shortcut: None,
         };
         let scanning = self.scanning();
-        let has_sel = self.selected.iter().any(|&i| i != 0) && self.op.is_none();
 
         let mut file = vec![
             item(Command::Open, "Open Folder…", true),
@@ -1479,13 +1594,7 @@ impl App {
             file.push(MenuItem::Separator);
             file.push(item(Command::Quit, "Quit", true));
         }
-        let edit = vec![
-            item(Command::SelectAll, "Select All", true),
-            item(Command::CopyPaths, "Copy Paths", has_sel),
-            MenuItem::Separator,
-            item(Command::Move, "Move to…", has_sel),
-            item(Command::Trash, "Move to Trash…", has_sel),
-        ];
+        let edit = self.item_menu();
         let mut view = vec![
             tick(Command::Inspector, "Inspector", self.show_inspector),
             tick(Command::FoldersOnly, "Folders only", self.folders_only),
@@ -1522,7 +1631,7 @@ impl App {
             "Drop a folder on the window to scan it.".to_string(),
             "Click selects, ⌘/Ctrl-click adds, Shift-click selects a range.".to_string(),
             "Double-click a folder to expand it, a file to reveal it.".to_string(),
-            "Right-click for Move, Trash and more.".to_string(),
+            "Right-click a row for the Edit menu of that item.".to_string(),
         ]
         .iter()
         .enumerate()
@@ -1542,13 +1651,90 @@ impl App {
         .collect()
     }
 
-    /// Does what the item with this id does. Unknown ids are ignored.
+    /// The item the inspector shows and single-item actions act on: the last clicked of the
+    /// selection, and with nothing selected the scanned folder.
+    fn focus(&self) -> Option<u32> {
+        self.tree.as_ref()?;
+        Some(
+            self.anchor
+                .filter(|a| self.selected.contains(a))
+                .or_else(|| self.selected.iter().next().copied())
+                .unwrap_or(0),
+        )
+    }
+
+    /// What can be done to the selection. The Edit menu, a row's right-click menu and the
+    /// inspector's buttons are all this list, so they cannot drift apart.
+    fn item_menu(&self) -> Vec<MenuItem> {
+        let item = |command: Command, label: &str, enabled: bool| {
+            let item = MenuItem::action(command.id(), label).enabled(enabled);
+            match command.shortcut() {
+                Some(keys) => item.shortcut(keys),
+                None => item,
+            }
+        };
+        let focus = self
+            .focus()
+            .zip(self.tree.as_ref())
+            .map(|(i, tree)| (i, &tree.nodes[i as usize]));
+        let single = focus.filter(|_| self.selected.len() <= 1);
+        let folder = single.filter(|(i, n)| *i != 0 && n.is_dir());
+        let can_change = self.selected.iter().any(|&i| i != 0) && self.op.is_none();
+        let copy = if self.selected.len() > 1 {
+            "Copy Paths"
+        } else {
+            "Copy Path"
+        };
+        let mut items = vec![
+            item(Command::SelectAll, "Select All", true),
+            item(Command::CopyPaths, copy, focus.is_some()),
+            MenuItem::Separator,
+            item(Command::Reveal, REVEAL_LABEL, focus.is_some()),
+            item(Command::Terminal, "Open Terminal Here", single.is_some()),
+            item(Command::ScanFolder, "Scan This Folder", folder.is_some()),
+            item(
+                Command::Expand,
+                "Expand / Collapse",
+                self.tab == Tab::Tree && folder.is_some_and(|(_, n)| !n.is_skipped),
+            ),
+        ];
+        // The sibling apps are only there inside Patina.
+        if self.embedded {
+            items.extend([
+                MenuItem::Separator,
+                item(Command::Redline, "Inspect in Redline", single.is_some()),
+                item(
+                    Command::Hangar,
+                    "Inspect in Hangar",
+                    single.is_some_and(|(_, n)| n.is_dir() && n.is_git),
+                ),
+            ]);
+        }
+        items.extend([
+            MenuItem::Separator,
+            item(Command::Move, "Move to…", can_change),
+            item(Command::Trash, "Move to Trash…", can_change),
+        ]);
+        items
+    }
+
+    /// Does what the item with this id does. Unknown ids, and items not enabled now, are ignored.
     pub fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
         let Some(command) = Command::from_id(id) else {
             return;
         };
+        let item = self.item_menu().into_iter().find_map(|item| match item {
+            MenuItem::Action {
+                id: have, enabled, ..
+            } if have == id => Some(enabled),
+            _ => None,
+        });
+        if item == Some(false) {
+            return;
+        }
+        let focus = self.focus().unwrap_or(0);
         match command {
-            Command::Open => self.choose_folder(),
+            Command::Open => self.choose_folder(ctx),
             Command::Rescan => {
                 if !self.scanning()
                     && let Some(p) = self.root_path.clone()
@@ -1565,7 +1751,13 @@ impl App {
             }
             Command::SelectAll => self.selected = self.current_list().into_iter().collect(),
             Command::CopyPaths => self.apply(Action::CopyPaths, ctx),
-            Command::Move => self.ask_move(),
+            Command::Reveal => self.apply(Action::Reveal(focus), ctx),
+            Command::Terminal => self.apply(Action::Terminal(focus), ctx),
+            Command::ScanFolder => self.apply(Action::ScanFolder(focus), ctx),
+            Command::Expand => self.apply(Action::Toggle(focus), ctx),
+            Command::Redline => self.apply(Action::LinkProcesses(focus), ctx),
+            Command::Hangar => self.apply(Action::LinkProject(focus), ctx),
+            Command::Move => self.ask_move(ctx),
             Command::Trash => self.apply(Action::AskTrash, ctx),
             Command::Inspector => self.show_inspector = !self.show_inspector,
             Command::FoldersOnly => {
@@ -1606,7 +1798,7 @@ impl App {
                     .on_hover_text(ctx.format_shortcut(&OPEN_KEY))
                     .clicked()
                 {
-                    self.choose_folder();
+                    self.choose_folder(&ctx);
                 }
                 if scanning {
                     if ui.button("Stop").clicked() {
@@ -1817,7 +2009,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(ui.available_width() / 2.0 - 110.0);
                     if ui.button("Open Folder…").clicked() {
-                        self.choose_folder();
+                        let ctx = ui.ctx().clone();
+                        self.choose_folder(&ctx);
                     }
                     if ui.button("Volumes").clicked() {
                         self.tab = Tab::Volumes;
@@ -1859,6 +2052,7 @@ impl App {
             .map(|t| (t.root_path.clone(), t.root().allocated));
         let busy = self.busy();
         let volumes = self.volumes.clone();
+        ui.style_mut().interaction.selectable_labels = false;
         TableBuilder::new(ui)
             .id_salt("volumes")
             .striped(true)
@@ -1953,9 +2147,11 @@ impl App {
         let now = now();
         let mode = self.size_mode;
         let sort = self.sort;
-        let sel_count = self.selected.len();
-        let embedded = self.embedded;
+        let items = self.item_menu();
         let mut header_clicks: Vec<Col> = Vec::new();
+        // A selectable label takes a click as the start of a text selection, so a click or
+        // right-click on a name would not reach its row.
+        ui.style_mut().interaction.selectable_labels = false;
         let table = TableBuilder::new(ui)
             .id_salt("tree")
             .striped(true)
@@ -2034,7 +2230,7 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new(owner.as_str()).weak()).truncate());
                 });
                 row.col(|ui| git_cell(ui, n, now));
-                row_interactions(&row, n, idx, in_sel, sel_count, embedded, actions);
+                row_interactions(&row, n, idx, in_sel, &items, actions);
             });
         });
         for col in header_clicks {
@@ -2054,8 +2250,7 @@ impl App {
         let now = now();
         let mode = self.size_mode;
         let sort = self.sort_largest;
-        let sel_count = self.selected.len();
-        let embedded = self.embedded;
+        let items = self.item_menu();
         let Self {
             tree,
             largest,
@@ -2080,6 +2275,8 @@ impl App {
         });
         let mut header_clicks: Vec<Col> = Vec::new();
         let root_path = tree.root_path.clone();
+        // Clicks on a name go to its row, as in the explorer.
+        ui.style_mut().interaction.selectable_labels = false;
         TableBuilder::new(ui)
             .id_salt("largest")
             .striped(true)
@@ -2132,7 +2329,7 @@ impl App {
                         ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate())
                             .on_hover_text(p.display().to_string());
                     });
-                    row_interactions(&row, n, idx, in_sel, sel_count, embedded, actions);
+                    row_interactions(&row, n, idx, in_sel, &items, actions);
                 });
             });
         for col in header_clicks {
@@ -2155,8 +2352,7 @@ impl App {
         let now = now();
         let mode = self.size_mode;
         let sort = self.sort_repos;
-        let sel_count = self.selected.len();
-        let embedded = self.embedded;
+        let items = self.item_menu();
         let Self {
             tree,
             repos,
@@ -2191,6 +2387,8 @@ impl App {
             ));
         });
         let mut header_clicks: Vec<Col> = Vec::new();
+        // Clicks on a name go to its row, as in the explorer.
+        ui.style_mut().interaction.selectable_labels = false;
         TableBuilder::new(ui)
             .id_salt("repos")
             .striped(true)
@@ -2294,7 +2492,7 @@ impl App {
                             .truncate(),
                         );
                     });
-                    row_interactions(&row, n, idx, in_sel, sel_count, embedded, actions);
+                    row_interactions(&row, n, idx, in_sel, &items, actions);
                 });
             });
         for col in header_clicks {
@@ -2305,22 +2503,33 @@ impl App {
     // MARK: inspector
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        let mut action: Option<Action> = None;
+        let mut clicked: Option<String> = None;
         let mode = self.size_mode;
         let now = now();
         let multi = self.selected.len() > 1;
-        let idx = self
-            .anchor
-            .filter(|a| self.selected.contains(a))
-            .or_else(|| self.selected.iter().next().copied())
-            .unwrap_or(0);
+        let idx = self.focus().unwrap_or(0);
         let owner = if multi {
             String::new()
         } else {
             self.owner_of(idx)
         };
-        let busy = self.op.is_some();
-        let embedded = self.embedded;
+        // The buttons are the Edit menu's items that act on what is shown here; Move and Trash
+        // get a row of their own.
+        let (mut buttons, mut changes) = (Vec::new(), Vec::new());
+        for item in self.item_menu() {
+            if let MenuItem::Action {
+                id, label, enabled, ..
+            } = item
+                && INSPECTOR_ITEMS.contains(&id.as_str())
+            {
+                let row = if id == "edit.move" || id == "edit.trash" {
+                    &mut changes
+                } else {
+                    &mut buttons
+                };
+                row.push((id, label, enabled));
+            }
+        }
         let Some(tree) = &self.tree else { return };
         let Some(n) = tree.nodes.get(idx as usize) else {
             return;
@@ -2483,46 +2692,26 @@ impl App {
                     }
 
                     section(ui, "Actions");
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Reveal").on_hover_text("Show in the file manager").clicked() {
-                            action = Some(Action::Reveal(idx));
-                        }
-                        if ui.button(if multi { "Copy paths" } else { "Copy path" }).clicked() {
-                            action = Some(Action::CopyPaths);
-                        }
-                        if !multi && ui.button("Open terminal").clicked() {
-                            action = Some(Action::Terminal(idx));
-                        }
-                        if !multi && n.is_dir() && idx != 0 && ui.button("Scan this folder").clicked() {
-                            action = Some(Action::ScanFolder(idx));
-                        }
-                        if embedded && !multi {
-                            if ui.button("Inspect in Redline").on_hover_text(REDLINE_TIP).clicked() {
-                                action = Some(Action::LinkProcesses(idx));
+                    for row in [&buttons, &changes] {
+                        ui.horizontal_wrapped(|ui| {
+                            for (id, label, enabled) in row {
+                                let mut r = ui.add_enabled(*enabled, egui::Button::new(label));
+                                match id.as_str() {
+                                    "edit.redline" => r = r.on_hover_text(REDLINE_TIP),
+                                    "edit.hangar" => r = r.on_hover_text(HANGAR_TIP),
+                                    _ => {}
+                                }
+                                if r.clicked() {
+                                    clicked = Some(id.clone());
+                                }
                             }
-                            if n.is_dir() && n.is_git && ui.button("Inspect in Hangar").on_hover_text(HANGAR_TIP).clicked() {
-                                action = Some(Action::LinkProject(idx));
-                            }
-                        }
-                    });
-                    let can_change = !busy && selected.iter().any(|&i| i != 0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(can_change, egui::Button::new("Move to…")).clicked() {
-                            action = Some(Action::AskMove);
-                        }
-                        if ui.add_enabled(can_change, egui::Button::new("Move to Trash…")).clicked() {
-                            action = Some(Action::AskTrash);
-                        }
-                    });
+                        });
+                    }
                 });
             });
-        if let Some(a) = action {
-            if matches!(a, Action::CopyPaths) && selected.is_empty() {
-                ui.ctx().copy_text(path.display().to_string());
-            } else {
-                let ctx = ui.ctx().clone();
-                self.apply(a, &ctx);
-            }
+        if let Some(id) = clicked {
+            let ctx = ui.ctx().clone();
+            self.menu_action(&ctx, &id);
         }
     }
 
@@ -2634,16 +2823,16 @@ fn header_button(ui: &mut egui::Ui, col: Col, sort: Sort) -> egui::Response {
     }
 }
 
+/// Clicks on a row of the explorer, the largest files or the git repos. Right-click makes the
+/// row the selection, or the anchor of it, and opens the Edit menu for it.
 fn row_interactions(
     row: &TableRow<'_, '_>,
     node: &scan::Node,
     idx: u32,
     in_sel: bool,
-    sel_count: usize,
-    embedded: bool,
+    items: &[MenuItem],
     actions: &mut Vec<Action>,
 ) {
-    let is_dir = node.is_dir();
     let r = row.response();
     let m = r.ctx.input(|i| i.modifiers);
     if r.clicked() {
@@ -2653,81 +2842,27 @@ fn row_interactions(
             range: m.shift,
         });
     }
-    // Right-click on something outside the selection makes it the selection.
-    if r.secondary_clicked() && !in_sel {
-        actions.push(Action::Select {
-            idx,
-            toggle: false,
-            range: false,
+    if r.secondary_clicked() {
+        actions.push(if in_sel {
+            Action::Anchor(idx)
+        } else {
+            Action::Select {
+                idx,
+                toggle: false,
+                range: false,
+            }
         });
     }
     if r.double_clicked() {
-        actions.push(if is_dir {
+        actions.push(if node.is_dir() {
             Action::Toggle(idx)
         } else {
             Action::Reveal(idx)
         });
     }
-    let n = if in_sel { sel_count.max(1) } else { 1 };
-    let what = if n == 1 {
-        String::new()
-    } else {
-        format!(" {n} items")
-    };
     r.context_menu(|ui| {
-        if ui.button("Reveal in file manager").clicked() {
-            actions.push(Action::Reveal(idx));
-            ui.close();
-        }
-        if ui
-            .button(if n == 1 { "Copy path" } else { "Copy paths" })
-            .clicked()
-        {
-            actions.push(Action::CopyPaths);
-            ui.close();
-        }
-        if ui.button("Open terminal here").clicked() {
-            actions.push(Action::Terminal(idx));
-            ui.close();
-        }
-        if is_dir && n == 1 {
-            if ui.button("Scan this folder").clicked() {
-                actions.push(Action::ScanFolder(idx));
-                ui.close();
-            }
-            if ui.button("Expand / collapse").clicked() {
-                actions.push(Action::Toggle(idx));
-                ui.close();
-            }
-        }
-        if embedded && n == 1 {
-            if ui
-                .button("Inspect in Redline")
-                .on_hover_text(REDLINE_TIP)
-                .clicked()
-            {
-                actions.push(Action::LinkProcesses(idx));
-                ui.close();
-            }
-            if is_dir
-                && node.is_git
-                && ui
-                    .button("Inspect in Hangar")
-                    .on_hover_text(HANGAR_TIP)
-                    .clicked()
-            {
-                actions.push(Action::LinkProject(idx));
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button(format!("Move{what} to…")).clicked() {
-            actions.push(Action::AskMove);
-            ui.close();
-        }
-        if ui.button(format!("Move{what} to Trash…")).clicked() {
-            actions.push(Action::AskTrash);
-            ui.close();
+        if let Some(id) = menu::items(ui, items) {
+            actions.push(Action::Menu(id));
         }
     });
 }
@@ -3331,6 +3466,227 @@ mod tests {
             ]
         );
         assert!(app.take_links().is_empty());
+    }
+
+    /// /r with a repository /r/repo holding /r/repo/main.rs.
+    fn sample(embedded: bool) -> App {
+        let node = |name: &str, parent: Option<u32>, kind: Kind| scan::Node {
+            name: name.into(),
+            raw_name: None,
+            parent,
+            children: vec![],
+            kind,
+            logical: 0,
+            allocated: 0,
+            modified: 0,
+            newest: 0,
+            files: 0,
+            dirs: 0,
+            unreadable: 0,
+            is_unreadable: false,
+            is_skipped: false,
+            is_git: false,
+            hard_dup: false,
+            mode: 0,
+            uid: 0,
+            gid: 0,
+            attrs: 0,
+            git: None,
+        };
+        let mut repo = node("repo", Some(0), Kind::Dir);
+        repo.is_git = true;
+        repo.children = vec![2];
+        let mut root = node("r", None, Kind::Dir);
+        root.children = vec![1];
+        let mut app = App::new(embedded);
+        app.tree = Some(Tree {
+            root_path: PathBuf::from("/r"),
+            nodes: vec![root, repo, node("main.rs", Some(1), Kind::File)],
+        });
+        app.tab = Tab::Tree;
+        app
+    }
+
+    /// Ids and enabled states, separators as "-": what decides that two menus are the same.
+    fn shape(items: &[MenuItem]) -> Vec<(String, bool)> {
+        items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action {
+                    id, label, enabled, ..
+                } => (format!("{id} {label}"), *enabled),
+                MenuItem::Submenu(sub) => (sub.title.clone(), true),
+                MenuItem::Separator => ("-".to_string(), false),
+            })
+            .collect()
+    }
+
+    fn enabled(items: &[MenuItem]) -> Vec<&str> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action {
+                    id, enabled: true, ..
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rows_right_click_menu_is_the_edit_menu() {
+        for embedded in [false, true] {
+            let mut app = sample(embedded);
+            for selection in [vec![], vec![1], vec![2], vec![1, 2]] {
+                app.selected = selection.iter().copied().collect();
+                app.anchor = selection.first().copied();
+                let menus = app.menus();
+                let bar = &menus.iter().find(|m| m.title == "Edit").unwrap().items;
+                // What the tables hand to the right-click menu of every row.
+                let row = app.item_menu();
+                assert_eq!(shape(bar), shape(&row), "{selection:?}");
+                for id in INSPECTOR_ITEMS {
+                    let listed = menu_ids(&menus).iter().any(|have| have == id);
+                    assert_eq!(
+                        listed,
+                        embedded || !id.ends_with("redline") && !id.ends_with("hangar")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_item_menu_follows_what_is_selected() {
+        let mut app = sample(true);
+        // Nothing selected: the inspector shows the scanned folder, which cannot be moved.
+        let none = app.item_menu();
+        assert_eq!(
+            enabled(&none),
+            [
+                "edit.select_rows",
+                "edit.copy_paths",
+                "edit.reveal",
+                "edit.terminal",
+                "edit.redline"
+            ]
+        );
+        app.selected = [1].into();
+        app.anchor = Some(1);
+        assert_eq!(
+            enabled(&app.item_menu()),
+            [
+                "edit.select_rows",
+                "edit.copy_paths",
+                "edit.reveal",
+                "edit.terminal",
+                "edit.scan_folder",
+                "edit.expand",
+                "edit.redline",
+                "edit.hangar",
+                "edit.move",
+                "edit.trash"
+            ]
+        );
+        // A file is no project of its own and has nothing to scan or expand.
+        app.selected = [2].into();
+        app.anchor = Some(2);
+        let file = app.item_menu();
+        for id in ["edit.scan_folder", "edit.expand", "edit.hangar"] {
+            assert!(!enabled(&file).contains(&id), "{id}");
+        }
+        assert!(enabled(&file).contains(&"edit.redline"));
+        // Several: what acts on one item is off, what acts on all of them stays on.
+        app.selected = [1, 2].into();
+        assert_eq!(
+            enabled(&app.item_menu()),
+            [
+                "edit.select_rows",
+                "edit.copy_paths",
+                "edit.reveal",
+                "edit.move",
+                "edit.trash"
+            ]
+        );
+        // Expanding is for the tree; the other tabs are flat lists.
+        app.selected = [1].into();
+        app.tab = Tab::Largest;
+        assert!(!enabled(&app.item_menu()).contains(&"edit.expand"));
+    }
+
+    #[test]
+    fn a_disabled_item_does_nothing_and_an_enabled_one_acts() {
+        let mut app = sample(true);
+        let ctx = egui::Context::default();
+        app.selected = [2].into();
+        app.anchor = Some(2);
+        app.menu_action(&ctx, "edit.hangar");
+        assert!(app.take_links().is_empty());
+        app.menu_action(&ctx, "edit.redline");
+        assert_eq!(
+            app.take_links(),
+            vec![Link::Processes(PathBuf::from("/r/repo"))]
+        );
+        app.selected = [1].into();
+        app.anchor = Some(1);
+        app.menu_action(&ctx, "edit.expand");
+        assert!(app.expanded.contains(&1));
+        app.menu_action(&ctx, "edit.hangar");
+        assert_eq!(
+            app.take_links(),
+            vec![Link::Project(PathBuf::from("/r/repo"))]
+        );
+        app.menu_action(&ctx, "edit.trash");
+        assert!(app.confirm_trash, "Move to Trash… asks first");
+    }
+
+    #[test]
+    fn a_move_answered_late_never_moves_what_it_was_not_asked_for() {
+        let mut app = sample(true);
+        let targets = vec![(1, PathBuf::from("/r/repo"))];
+        // Cancelled.
+        app.pending_move = Some((app.generation, targets.clone()));
+        app.move_chosen(None);
+        assert!(app.pending_move.is_none() && app.op.is_none());
+        // Into itself.
+        app.pending_move = Some((app.generation, targets.clone()));
+        app.move_chosen(Some(PathBuf::from("/r/repo/inner")));
+        assert!(app.op.is_none());
+        assert!(app.message.contains("inside"));
+        // A scan replaced the tree while the panel was open.
+        app.pending_move = Some((app.generation, targets));
+        app.generation += 1;
+        app.move_chosen(Some(PathBuf::from("/elsewhere")));
+        assert!(app.op.is_none());
+        assert!(app.message.contains("Nothing was moved"));
+    }
+
+    #[test]
+    fn module_requests_and_links_map_to_the_app() {
+        use module::Module;
+        let mut app = App::new(true);
+        app.links = vec![
+            Link::Processes(PathBuf::from("/a")),
+            Link::Project(PathBuf::from("/b")),
+        ];
+        assert_eq!(
+            Module::take_links(&mut app),
+            vec![
+                module::Link::Processes(PathBuf::from("/a")),
+                module::Link::Project(PathBuf::from("/b")),
+            ]
+        );
+        assert!(Module::take_links(&mut app).is_empty());
+
+        Module::open(&mut app, module::Request::Search("x".into()));
+        Module::open(&mut app, module::Request::Pid(1));
+        assert!(app.root_path.is_none() && !app.scanning());
+        // A folder that is not there: the scan starts, and finds nothing to read.
+        let folder = std::env::temp_dir().join("rustdu-module-test-missing");
+        Module::open(&mut app, module::Request::Folder(folder.clone()));
+        assert_eq!(app.root_path, Some(folder));
+        assert!(app.scanning());
+        app.stop_scan();
     }
 
     #[test]

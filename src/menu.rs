@@ -27,6 +27,39 @@ pub enum MenuItem {
     Separator,
 }
 
+impl MenuItem {
+    pub fn action(id: &str, label: &str) -> MenuItem {
+        MenuItem::Action {
+            id: id.to_string(),
+            label: label.to_string(),
+            enabled: true,
+            checked: None,
+            shortcut: None,
+        }
+    }
+
+    pub fn enabled(mut self, on: bool) -> MenuItem {
+        if let MenuItem::Action { enabled, .. } = &mut self {
+            *enabled = on;
+        }
+        self
+    }
+
+    pub fn checked(mut self, on: bool) -> MenuItem {
+        if let MenuItem::Action { checked, .. } = &mut self {
+            *checked = Some(on);
+        }
+        self
+    }
+
+    pub fn shortcut(mut self, keys: egui::KeyboardShortcut) -> MenuItem {
+        if let MenuItem::Action { shortcut, .. } = &mut self {
+            *shortcut = Some(keys);
+        }
+        self
+    }
+}
+
 /// Draws the menus as a row inside the window and returns the id of the item clicked this frame.
 pub fn show(ui: &mut egui::Ui, menus: &[Menu]) -> Option<String> {
     let mut clicked = None;
@@ -35,6 +68,14 @@ pub fn show(ui: &mut egui::Ui, menus: &[Menu]) -> Option<String> {
             ui.menu_button(&menu.title, |ui| show_items(ui, &menu.items, &mut clicked));
         }
     });
+    clicked
+}
+
+/// Draws menu items into an open menu, such as a right-click menu, as the menu row draws them:
+/// disabled ones disabled, with their shortcut. Returns the id of the item clicked this frame.
+pub(crate) fn items(ui: &mut egui::Ui, items: &[MenuItem]) -> Option<String> {
+    let mut clicked = None;
+    show_items(ui, items, &mut clicked);
     clicked
 }
 

@@ -11,6 +11,10 @@ now) any of it can still change; from 1.0 on, a change to a promised surface nee
   last scan is shown, as with no argument at all.
 - `rustdu --version` (or `-V`) prints `rustdu <version>` and `rustdu --help` (or `-h`) prints the usage.
   Both exit with status 0 without opening a window.
+- `rustdu --patina-module` runs RustDU as a module of the [Patina](https://github.com/7ucardie/Patina)
+  window: it opens no window and installs no tray icon, speaks the suite's module protocol over stdin and
+  stdout (its version is `module::PROTOCOL`), and exits with status 0 when Patina says Quit or closes the
+  pipe. Which protocol versions it speaks follows Patina, not this document.
 
 ### Where RustDU keeps data
 
@@ -85,14 +89,16 @@ Ids are not renamed or given another meaning; new ones can be added.
 | Menu | Ids |
 |---|---|
 | File | `file.open`, `file.rescan`, `file.stop`, `file.quit` |
-| Edit | `edit.select_rows`, `edit.copy_paths`, `edit.move`, `edit.trash` |
+| Edit | `edit.select_rows`, `edit.copy_paths`, `edit.reveal`, `edit.terminal`, `edit.scan_folder`, `edit.expand`, `edit.redline`, `edit.hangar`, `edit.move`, `edit.trash` |
 | View | `view.inspector`, `view.folders_only`, `view.sizes.on_disk`, `view.sizes.logical`, `view.theme.system`, `view.theme.dark`, `view.theme.light` |
 | Help | `help.version`, `help.drop`, `help.select`, `help.open`, `help.context` |
 
 Which of them `menus` returns depends on the state and the system: `file.quit` is left out on macOS (Quit is
-in the application menu) and when embedded, and the `view.theme.*` items are left out when embedded.
-`menu_action` does nothing for those ids in an embedded app. The `help.*` items are lines of text, always
-disabled.
+in the application menu) and when embedded, the `view.theme.*` items are left out when embedded, and
+`edit.redline` and `edit.hangar` only appear when embedded. `menu_action` does nothing for those ids where
+they are left out, nor for an Edit item that is disabled. The Edit items act on the selection (with nothing
+selected, on the scanned folder) and are also the right-click menu of a row. The `help.*` items are lines of
+text, always disabled.
 
 ## Not promised
 
@@ -100,5 +106,6 @@ disabled.
 - The exact wording of labels, menu titles, messages and errors, and which keyboard shortcut an item has.
 - The format of the cache file. Only RustDU reads it; nothing else should.
 - What the items of a menu are beyond their ids: order, grouping, submenus, labels.
-- Anything public in the crate that is not listed above, including the `menu` module's own helpers.
+- Anything public in the crate that is not listed above, including the `menu` module's own helpers, the
+  `module` module (the suite's protocol file, which changes with Patina) and `serve_module`.
 - How long a scan takes, and the order in which rows with equal values are shown.
