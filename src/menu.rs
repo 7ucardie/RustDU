@@ -71,6 +71,14 @@ pub fn show(ui: &mut egui::Ui, menus: &[Menu]) -> Option<String> {
     clicked
 }
 
+/// Draws menu items into an open menu, such as a right-click menu, as the menu row draws them:
+/// disabled ones disabled, with their shortcut. Returns the id of the item clicked this frame.
+pub(crate) fn items(ui: &mut egui::Ui, items: &[MenuItem]) -> Option<String> {
+    let mut clicked = None;
+    show_items(ui, items, &mut clicked);
+    clicked
+}
+
 fn show_items(ui: &mut egui::Ui, items: &[MenuItem], clicked: &mut Option<String>) {
     for item in items {
         match item {

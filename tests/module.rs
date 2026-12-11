@@ -145,6 +145,7 @@ fn answers_hello_and_draws_a_first_frame() {
     // Served, RustDU is embedded: the host owns quitting and the look.
     let ids = format!("{menus:?}");
     assert!(!ids.contains("file.quit") && !ids.contains("view.theme"));
+    assert!(ids.contains("edit.redline"));
 
     // A second frame with nothing new: no fonts again, no menus again.
     send(&mut child, &frame(0.1));

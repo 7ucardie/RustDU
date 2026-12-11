@@ -89,14 +89,16 @@ Ids are not renamed or given another meaning; new ones can be added.
 | Menu | Ids |
 |---|---|
 | File | `file.open`, `file.rescan`, `file.stop`, `file.quit` |
-| Edit | `edit.select_rows`, `edit.copy_paths`, `edit.move`, `edit.trash` |
+| Edit | `edit.select_rows`, `edit.copy_paths`, `edit.reveal`, `edit.terminal`, `edit.scan_folder`, `edit.expand`, `edit.redline`, `edit.hangar`, `edit.move`, `edit.trash` |
 | View | `view.inspector`, `view.folders_only`, `view.sizes.on_disk`, `view.sizes.logical`, `view.theme.system`, `view.theme.dark`, `view.theme.light` |
 | Help | `help.version`, `help.drop`, `help.select`, `help.open`, `help.context` |
 
 Which of them `menus` returns depends on the state and the system: `file.quit` is left out on macOS (Quit is
-in the application menu) and when embedded, and the `view.theme.*` items are left out when embedded.
-`menu_action` does nothing for those ids in an embedded app. The `help.*` items are lines of text, always
-disabled.
+in the application menu) and when embedded, the `view.theme.*` items are left out when embedded, and
+`edit.redline` and `edit.hangar` only appear when embedded. `menu_action` does nothing for those ids where
+they are left out, nor for an Edit item that is disabled. The Edit items act on the selection (with nothing
+selected, on the scanned folder) and are also the right-click menu of a row. The `help.*` items are lines of
+text, always disabled.
 
 ## Not promised
 

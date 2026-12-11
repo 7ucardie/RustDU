@@ -105,14 +105,21 @@ and Empty, each behind a confirmation. Restore is all or nothing: when something
 came from, nothing is restored and the message names what is in the way.
 
 **Inspector** (right): all of the above for the selection, plus octal mode, uid/gid, whether you can write,
-compression savings, and the actions Reveal, Copy path, Open terminal, Scan this folder, Move to…, Move to
-Trash…. With several items selected it shows their combined size and counts.
+compression savings, and the Edit menu's actions for it as buttons: Copy Path, Reveal in Finder (Show in
+Explorer, Show in File Manager), Open Terminal Here, Scan This Folder, Move to…, Move to Trash…. With several
+items selected it shows their combined size and counts. Its text can be selected and copied; the text in
+the tables cannot, so that a click on a name selects its row.
 
 **Selection and file operations**: click selects, ⌘/Ctrl-click adds, Shift-click selects a range, ⌘A / Ctrl+A
-selects all visible rows. Right-click for Reveal, Copy paths, Open terminal, Scan this folder, Move to… (a
-folder picker; across volumes it copies and then deletes) and Move to Trash…, whose dialog also offers
-Delete permanently. Operations run in the background and the tree updates when they finish. Delete or
-Backspace opens the Trash dialog for the selection.
+selects all visible rows. Right-clicking a row selects it (inside the selection, it makes it the item the
+inspector shows) and opens the Edit menu for it: the same items in the same order and groups as in the menu
+bar, an action that does not apply shown disabled. Those are Select All, Copy Path(s), Reveal in Finder,
+Open Terminal Here, Scan This Folder, Expand / Collapse, Move to… (a folder picker; across volumes it copies
+and then deletes) and Move to Trash…, whose dialog also offers Delete permanently. What acts on one item
+(Open Terminal Here, Scan This Folder, Expand / Collapse) is disabled while several are selected; with
+nothing selected, Copy Path and Reveal act on the scanned folder. Operations run in the background and the
+tree updates when they finish. Delete or Backspace opens the Trash dialog for the selection. In the Trash
+view, a right-click offers Reveal, Restore and Delete permanently for that row.
 
 A move never replaces anything: a name that is taken at the destination is refused, and so is a move of a
 folder into itself. Across volumes the original is removed only after everything was copied; if the copy
@@ -231,9 +238,10 @@ packaging/         macOS .app script and entitlements, Windows Inno Setup instal
 
 RustDU is also a library: the [Patina](https://github.com/7ucardie/Patina) suite shows it as one section of
 its window, next to Redline and Hangar. There the host owns the window, the tray icon and the theme, and
-two extra actions appear on a right-click of a row and in the inspector: "Inspect in Redline" (the processes
-running from, working in or holding a file open in that folder; for a file, the folder it is in) and, on a
-git repository, "Inspect in Hangar" (the project the folder belongs to).
+two extra actions appear in the Edit menu, on a right-click of a row and in the inspector: "Inspect in
+Redline" (the processes running from, working in or holding a file open in that folder; for a file, the
+folder it is in) and "Inspect in Hangar" (the project the folder belongs to; disabled on anything but a git
+repository).
 
 **As a Patina module**: `rustdu --patina-module` runs RustDU without a window or tray icon of its own, for
 Patina to show inside its window. Patina sends it the mouse, the keyboard and its theme over stdin; RustDU
@@ -245,4 +253,5 @@ that folder. RustDU quits when Patina tells it to or goes away. Patina runs a bu
 settings name it: `module = /path/to/RustDU.app`.
 
 The menus (File, Edit, View, Help) are in the menu bar at the top of the screen on macOS and in a row inside
-the window on Windows and Linux. Inside Patina, RustDU draws no menu: the suite shows them.
+the window on Windows and Linux. Inside Patina, RustDU draws no menu: the suite shows them. Edit holds what
+can be done to the selection, and is also the right-click menu of a row.
