@@ -20,7 +20,8 @@ most Windows-only mistakes.
 
 ## Rules
 
-- The scanner never follows symlinks and never writes; the only write is Move to Trash, behind a dialog.
+- The scanner never follows symlinks and never writes. Everything that changes files is a separate action
+  behind a dialog: Move to…, Move to Trash…, and Restore, Delete permanently and Empty in the Trash view.
 - The last scan is cached in the user's cache folder (src/cache.rs), never inside the scanned tree. Bump
   `MAGIC` when the layout changes.
 - Git is read-only: `--no-optional-locks`, `core.fsmonitor=false`, no prompts.
