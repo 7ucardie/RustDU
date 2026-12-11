@@ -154,7 +154,12 @@ cargo run --release -- ~/some/folder     # scan a folder at once
 cargo run --release                      # open with the last scan, or choose a folder
 ```
 
-The [documentation](docs/README.md) follows [Diátaxis](https://diataxis.fr/).
+The installed program takes the same argument: `rustdu ~/some/folder`. `rustdu --version` and
+`rustdu --help` print and exit without opening a window (on Windows only when started from a terminal,
+which shows its prompt again before the text).
+
+The [documentation](docs/README.md) follows [Diátaxis](https://diataxis.fr/). What 1.0 will keep
+stable is listed in [Stability](docs/reference/stability.md).
 
 Checks, as CI runs them on Windows, macOS and Linux:
 
