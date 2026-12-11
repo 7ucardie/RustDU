@@ -11,6 +11,10 @@ now) any of it can still change; from 1.0 on, a change to a promised surface nee
   last scan is shown, as with no argument at all.
 - `rustdu --version` (or `-V`) prints `rustdu <version>` and `rustdu --help` (or `-h`) prints the usage.
   Both exit with status 0 without opening a window.
+- `rustdu --patina-module` runs RustDU as a module of the [Patina](https://github.com/7ucardie/Patina)
+  window: it opens no window and installs no tray icon, speaks the suite's module protocol over stdin and
+  stdout (its version is `module::PROTOCOL`), and exits with status 0 when Patina says Quit or closes the
+  pipe. Which protocol versions it speaks follows Patina, not this document.
 
 ### Where RustDU keeps data
 
@@ -100,5 +104,6 @@ disabled.
 - The exact wording of labels, menu titles, messages and errors, and which keyboard shortcut an item has.
 - The format of the cache file. Only RustDU reads it; nothing else should.
 - What the items of a menu are beyond their ids: order, grouping, submenus, labels.
-- Anything public in the crate that is not listed above, including the `menu` module's own helpers.
+- Anything public in the crate that is not listed above, including the `menu` module's own helpers, the
+  `module` module (the suite's protocol file, which changes with Patina) and `serve_module`.
 - How long a scan takes, and the order in which rows with equal values are shown.

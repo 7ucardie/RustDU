@@ -31,6 +31,12 @@ most Windows-only mistakes.
 - A menu item exists once, in `COMMANDS` and `App::menus` (src/gui.rs): the macOS menu bar, the row in the
   window on Windows and Linux, and Patina all show that data. On macOS a shortcut with ⌘ is delivered by the
   menu bar, so `handle_input` must not handle it too (`menu::native_delivers`).
+- src/module.rs is the Patina suite's module protocol, copied verbatim from Patina: never edit it here
+  alone; change it in Patina and copy it into every module. `rustdu --patina-module` serves `App::embedded`
+  through it (`serve_module` in src/gui.rs), before any window or tray icon is made; served, RustDU takes
+  its look from Patina. File panels go through `module::ask` and come back through `module::answer` in
+  `logic`, never rfd directly: rfd in RustDU's own window, Patina's panel as a module, so the same code
+  runs in both. tests/module.rs runs the binary as a module: hello, a first frame, a panel, Quit.
 - docs/reference/stability.md lists what 1.0 promises: the command line, where the cache lives and that it
   is versioned and disposable, the library names in src/lib.rs, the menu ids. A change to any of those
   updates that document in the same commit.

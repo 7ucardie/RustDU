@@ -1,6 +1,7 @@
 //! The window: volumes, explorer tree, largest files, git repos, inspector and status bar.
 
 use crate::menu::{self, Menu, MenuItem};
+use crate::module;
 use crate::scan::{self, GitInfo, Kind, Progress, SizeMode, Tree, Volume};
 use crate::{cache, tray};
 use eframe::egui;
@@ -28,6 +29,9 @@ const TRASH_KEY: egui::KeyboardShortcut =
 const REDLINE_TIP: &str =
     "The processes running from, working in or holding a file open in this folder";
 const HANGAR_TIP: &str = "The project this folder belongs to";
+/// The names the answers of the file panels come back under (`module::answer`).
+const OPEN_PANEL: &str = "open";
+const MOVE_PANEL: &str = "move";
 const LARGEST_LIMIT: usize = 500;
 const STALE_SECS: i64 = 365 * 86400;
 const ROW_HEIGHT: f32 = 22.0;
@@ -286,6 +290,9 @@ pub struct App {
     bin_op: Option<BinOp>,
     bin_confirm: Option<BinConfirm>,
     message: String,
+    /// The items Move to… was asked for, with the generation of their tree, until the folder
+    /// panel answers: as a module that is a later frame, and the selection may have changed.
+    pending_move: Option<(u64, Vec<(u32, PathBuf)>)>,
     /// Shown inside another app's window, which owns the tray, the theme and the close button.
     embedded: bool,
     links: Vec<Link>,
@@ -348,6 +355,7 @@ impl App {
             bin_op: None,
             bin_confirm: None,
             message: String::new(),
+            pending_move: None,
             embedded,
             links: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -424,6 +432,60 @@ pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// RustDU as a module of the Patina window: this process draws, Patina shows what it drew.
+/// Returns when Patina says Quit or goes away.
+pub fn serve_module() -> std::io::Result<()> {
+    let served = module::serve("RustDU", VERSION, App::embedded);
+    // `serve` leaves the writing to a thread of its own, and the process ends with `main`: wait
+    // until that thread let go of stdout, so its last messages are not lost. A Patina of another
+    // protocol gets only the hello, and needs it to say which side to update. Bounded, in case
+    // background work still holds a way to send.
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let _ = std::io::stdout().lock().flush();
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(2));
+    served
+}
+
+impl module::Module for App {
+    fn logic(&mut self, ctx: &egui::Context, active: bool) {
+        App::logic(self, ctx, active);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        App::ui(self, ui);
+    }
+
+    fn menus(&self) -> Vec<Menu> {
+        App::menus(self)
+    }
+
+    fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
+        App::menu_action(self, ctx, id);
+    }
+
+    fn take_links(&mut self) -> Vec<module::Link> {
+        App::take_links(self)
+            .into_iter()
+            .map(|link| match link {
+                Link::Processes(folder) => module::Link::Processes(folder),
+                Link::Project(folder) => module::Link::Project(folder),
+            })
+            .collect()
+    }
+
+    fn open(&mut self, request: module::Request) {
+        match request {
+            module::Request::Folder(folder) => self.open_folder(folder),
+            // RustDU has no search to put it in, and knows folders, not processes.
+            module::Request::Search(_) | module::Request::Pid(_) => {}
+        }
+    }
+}
+
 // MARK: scanning and state
 
 impl App {
@@ -435,14 +497,14 @@ impl App {
         self.scanning() || self.op.is_some() || self.bin_op.is_some()
     }
 
-    fn choose_folder(&mut self) {
-        let mut dialog = rfd::FileDialog::new().set_title("Choose a folder to scan");
+    /// The system's folder panel: on its own RustDU's window waits for it, as a module Patina
+    /// shows it. Either way the folder comes back in `logic`.
+    fn choose_folder(&mut self, ctx: &egui::Context) {
+        let mut dialog = module::Dialog::folder(OPEN_PANEL, "Choose a folder to scan");
         if let Some(p) = &self.root_path {
-            dialog = dialog.set_directory(p);
+            dialog = dialog.directory(p.clone());
         }
-        if let Some(p) = dialog.pick_folder() {
-            self.start_scan(p);
-        }
+        module::ask(ctx, dialog);
     }
 
     fn start_scan(&mut self, path: PathBuf) {
@@ -665,7 +727,7 @@ impl App {
                     self.confirm_trash = true;
                 }
             }
-            Action::AskMove => self.ask_move(),
+            Action::AskMove => self.ask_move(ctx),
             Action::ScanPath(_) => {}
         }
     }
@@ -686,9 +748,9 @@ impl App {
             .collect()
     }
 
-    fn ask_move(&mut self) {
+    fn ask_move(&mut self, ctx: &egui::Context) {
         let targets = self.operation_targets();
-        if targets.is_empty() || self.op.is_some() {
+        if targets.is_empty() || self.op.is_some() || self.pending_move.is_some() {
             return;
         }
         let title = if targets.len() == 1 {
@@ -703,21 +765,37 @@ impl App {
         } else {
             format!("Move {} items to…", targets.len())
         };
-        let mut dialog = rfd::FileDialog::new().set_title(title);
+        let mut dialog = module::Dialog::folder(MOVE_PANEL, &title);
         if let Some(p) = &self.root_path {
-            dialog = dialog.set_directory(p);
+            dialog = dialog.directory(p.clone());
         }
-        if let Some(dest) = dialog.pick_folder() {
-            if targets.iter().any(|(_, p)| dest.starts_with(p)) {
-                self.message = "The destination is inside an item being moved.".into();
-                return;
-            }
-            self.start_op(OpKind::Move(dest));
+        self.pending_move = Some((self.generation, targets));
+        module::ask(ctx, dialog);
+    }
+
+    /// The answer of the Move to… panel: the items it was asked for go there, unless the tree
+    /// they belong to was replaced or another operation started meanwhile.
+    fn move_chosen(&mut self, dest: Option<PathBuf>) {
+        let (Some((generation, targets)), Some(dest)) = (self.pending_move.take(), dest) else {
+            return;
+        };
+        if generation != self.generation {
+            self.message = "Nothing was moved: another scan replaced the items.".into();
+        } else if self.op.is_some() {
+            self.message = "Wait for the current file operation to finish.".into();
+        } else if targets.iter().any(|(_, p)| dest.starts_with(p)) {
+            self.message = "The destination is inside an item being moved.".into();
+        } else {
+            self.run_op(targets, OpKind::Move(dest));
         }
     }
 
     fn start_op(&mut self, kind: OpKind) {
         let targets = self.operation_targets();
+        self.run_op(targets, kind);
+    }
+
+    fn run_op(&mut self, targets: Vec<(u32, PathBuf)>, kind: OpKind) {
         if targets.is_empty() {
             return;
         }
@@ -1327,6 +1405,12 @@ impl App {
     /// handled when `active` (the section is the one on screen).
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         self.poll();
+        if let Some(Some(folder)) = module::answer(ctx, OPEN_PANEL) {
+            self.start_scan(folder);
+        }
+        if let Some(dest) = module::answer(ctx, MOVE_PANEL) {
+            self.move_chosen(dest);
+        }
         #[cfg(target_os = "macos")]
         if let Some(mut bar) = self.native_menu.take() {
             for id in bar.clicked() {
@@ -1548,7 +1632,7 @@ impl App {
             return;
         };
         match command {
-            Command::Open => self.choose_folder(),
+            Command::Open => self.choose_folder(ctx),
             Command::Rescan => {
                 if !self.scanning()
                     && let Some(p) = self.root_path.clone()
@@ -1565,7 +1649,7 @@ impl App {
             }
             Command::SelectAll => self.selected = self.current_list().into_iter().collect(),
             Command::CopyPaths => self.apply(Action::CopyPaths, ctx),
-            Command::Move => self.ask_move(),
+            Command::Move => self.ask_move(ctx),
             Command::Trash => self.apply(Action::AskTrash, ctx),
             Command::Inspector => self.show_inspector = !self.show_inspector,
             Command::FoldersOnly => {
@@ -1606,7 +1690,7 @@ impl App {
                     .on_hover_text(ctx.format_shortcut(&OPEN_KEY))
                     .clicked()
                 {
-                    self.choose_folder();
+                    self.choose_folder(&ctx);
                 }
                 if scanning {
                     if ui.button("Stop").clicked() {
@@ -1817,7 +1901,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(ui.available_width() / 2.0 - 110.0);
                     if ui.button("Open Folder…").clicked() {
-                        self.choose_folder();
+                        let ctx = ui.ctx().clone();
+                        self.choose_folder(&ctx);
                     }
                     if ui.button("Volumes").clicked() {
                         self.tab = Tab::Volumes;
@@ -3331,6 +3416,94 @@ mod tests {
             ]
         );
         assert!(app.take_links().is_empty());
+    }
+
+    /// /r with a repository /r/repo holding /r/repo/main.rs.
+    fn sample(embedded: bool) -> App {
+        let node = |name: &str, parent: Option<u32>, kind: Kind| scan::Node {
+            name: name.into(),
+            raw_name: None,
+            parent,
+            children: vec![],
+            kind,
+            logical: 0,
+            allocated: 0,
+            modified: 0,
+            newest: 0,
+            files: 0,
+            dirs: 0,
+            unreadable: 0,
+            is_unreadable: false,
+            is_skipped: false,
+            is_git: false,
+            hard_dup: false,
+            mode: 0,
+            uid: 0,
+            gid: 0,
+            attrs: 0,
+            git: None,
+        };
+        let mut repo = node("repo", Some(0), Kind::Dir);
+        repo.is_git = true;
+        repo.children = vec![2];
+        let mut root = node("r", None, Kind::Dir);
+        root.children = vec![1];
+        let mut app = App::new(embedded);
+        app.tree = Some(Tree {
+            root_path: PathBuf::from("/r"),
+            nodes: vec![root, repo, node("main.rs", Some(1), Kind::File)],
+        });
+        app.tab = Tab::Tree;
+        app
+    }
+
+    #[test]
+    fn a_move_answered_late_never_moves_what_it_was_not_asked_for() {
+        let mut app = sample(true);
+        let targets = vec![(1, PathBuf::from("/r/repo"))];
+        // Cancelled.
+        app.pending_move = Some((app.generation, targets.clone()));
+        app.move_chosen(None);
+        assert!(app.pending_move.is_none() && app.op.is_none());
+        // Into itself.
+        app.pending_move = Some((app.generation, targets.clone()));
+        app.move_chosen(Some(PathBuf::from("/r/repo/inner")));
+        assert!(app.op.is_none());
+        assert!(app.message.contains("inside"));
+        // A scan replaced the tree while the panel was open.
+        app.pending_move = Some((app.generation, targets));
+        app.generation += 1;
+        app.move_chosen(Some(PathBuf::from("/elsewhere")));
+        assert!(app.op.is_none());
+        assert!(app.message.contains("Nothing was moved"));
+    }
+
+    #[test]
+    fn module_requests_and_links_map_to_the_app() {
+        use module::Module;
+        let mut app = App::new(true);
+        app.links = vec![
+            Link::Processes(PathBuf::from("/a")),
+            Link::Project(PathBuf::from("/b")),
+        ];
+        assert_eq!(
+            Module::take_links(&mut app),
+            vec![
+                module::Link::Processes(PathBuf::from("/a")),
+                module::Link::Project(PathBuf::from("/b")),
+            ]
+        );
+        assert!(Module::take_links(&mut app).is_empty());
+
+        Module::open(&mut app, module::Request::Search("x".into()));
+        Module::open(&mut app, module::Request::Pid(1));
+        assert!(app.root_path.is_none() && !app.scanning());
+        // A folder that is not there: the scan starts, and finds nothing to read.
+        let folder = std::env::temp_dir().join("rustdu-module-test-missing");
+        Module::open(&mut app, module::Request::Folder(folder.clone()));
+        assert_eq!(app.root_path, Some(folder));
+        assert!(app.scanning());
+        app.stop_scan();
     }
 
     #[test]
