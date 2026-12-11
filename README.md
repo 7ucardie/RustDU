@@ -66,6 +66,8 @@ APFS volumes of one container share their free space, and snapshots and purgeabl
 **Git repos**: every folder containing `.git`, with branch, last commit, dirty state, repo size, `.git` history
 size and remote.
 
+![The Git repos tab](assets/screenshot-git.png)
+
 **Trash / Recycle Bin**: what is in the bin with size, item count, deletion date and original location.
 Restore (Windows and Linux; macOS keeps Put Back in Finder, Reveal opens the item there), Delete permanently
 and Empty, each behind a confirmation.
