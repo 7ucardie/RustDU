@@ -31,4 +31,7 @@ most Windows-only mistakes.
 - A menu item exists once, in `COMMANDS` and `App::menus` (src/gui.rs): the macOS menu bar, the row in the
   window on Windows and Linux, and Patina all show that data. On macOS a shortcut with ⌘ is delivered by the
   menu bar, so `handle_input` must not handle it too (`menu::native_delivers`).
+- docs/reference/stability.md lists what 1.0 promises: the command line, where the cache lives and that it
+  is versioned and disposable, the library names in src/lib.rs, the menu ids. A change to any of those
+  updates that document in the same commit.
 - Comment only the why. Update README.md when a column, action or script changes.
