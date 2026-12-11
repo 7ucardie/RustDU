@@ -1,0 +1,56 @@
+name: Bug report
+description: Something in RustDU is wrong, crashes or shows the wrong numbers
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got instead. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: A folder layout that shows the problem is the most useful thing you can add.
+      placeholder: |
+        1. Scan a folder that contains …
+        2. Open the … tab
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RustDU version
+      description: Shown at the top of the Help menu.
+      placeholder: 0.3.2
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Wayland)
+        - Linux (X11)
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: Operating system version and file system
+      placeholder: Ubuntu 24.04, ext4
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed from
+      options:
+        - A release download
+        - Built from source
+    validations:
+      required: true
