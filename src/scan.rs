@@ -3,6 +3,7 @@
 
 use rayon::prelude::*;
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -42,6 +43,8 @@ pub struct GitInfo {
 #[derive(Debug)]
 pub struct Node {
     pub name: String,
+    /// The name as it is on disk, when it is not valid Unicode and `name` only resembles it.
+    pub raw_name: Option<OsString>,
     pub parent: Option<u32>,
     pub children: Vec<u32>,
     pub kind: Kind,
@@ -99,10 +102,12 @@ impl Tree {
     }
 
     pub fn path(&self, idx: u32) -> PathBuf {
-        let mut parts: Vec<&str> = Vec::new();
+        let mut parts: Vec<&OsStr> = Vec::new();
         let mut cur = idx;
         while let Some(p) = self.nodes[cur as usize].parent {
-            parts.push(&self.nodes[cur as usize].name);
+            let n = &self.nodes[cur as usize];
+            // The shown name of such a file would lead nowhere, or to another file.
+            parts.push(n.raw_name.as_deref().unwrap_or(n.name.as_ref()));
             cur = p;
         }
         let mut path = self.root_path.clone();
@@ -237,10 +242,9 @@ pub fn scan(root: &Path, progress: &Progress) -> Option<Tree> {
     let meta = fs::symlink_metadata(root).ok()?;
     let name = root
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.display().to_string());
+        .map_or_else(|| root.as_os_str().to_os_string(), OsStr::to_os_string);
     let links: Links = Mutex::new(HashSet::new());
-    let built = walk(root, name, &meta, 0, progress, &links);
+    let built = walk(root, &name, &meta, 0, progress, &links);
     let mut nodes = Vec::with_capacity(progress.items.load(Ordering::Relaxed) + 1);
     flatten(built, None, &mut nodes);
     Some(Tree {
@@ -268,7 +272,7 @@ fn unix_secs(t: std::io::Result<SystemTime>) -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn make_node(name: String, path: &Path, meta: &fs::Metadata, links: &Links) -> Node {
+fn make_node(name: &OsStr, path: &Path, meta: &fs::Metadata, links: &Links) -> Node {
     let ft = meta.file_type();
     let kind = if ft.is_dir() {
         Kind::Dir
@@ -293,7 +297,8 @@ fn make_node(name: String, path: &Path, meta: &fs::Metadata, links: &Links) -> N
     }
     let modified = unix_secs(meta.modified());
     Node {
-        name,
+        name: name.to_string_lossy().into_owned(),
+        raw_name: name.to_str().is_none().then(|| name.to_os_string()),
         parent: None,
         children: Vec::new(),
         kind,
@@ -318,7 +323,7 @@ fn make_node(name: String, path: &Path, meta: &fs::Metadata, links: &Links) -> N
 
 fn walk(
     path: &Path,
-    name: String,
+    name: &OsStr,
     meta: &fs::Metadata,
     depth: usize,
     progress: &Progress,
@@ -351,7 +356,7 @@ fn walk(
     };
 
     let mut files: Vec<Built> = Vec::new();
-    let mut dirs: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
+    let mut dirs: Vec<(OsString, PathBuf, fs::Metadata)> = Vec::new();
     let mut unreadable = 0;
     let mut file_bytes = 0;
     for entry in rd {
@@ -367,14 +372,14 @@ fn walk(
             unreadable += 1;
             continue;
         };
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.file_name();
         if name == ".git" {
             node.is_git = true;
         }
         if meta.is_dir() {
             dirs.push((name, entry.path(), meta));
         } else {
-            let child = make_node(name, &entry.path(), &meta, links);
+            let child = make_node(&name, &entry.path(), &meta, links);
             file_bytes += child.allocated;
             files.push(Built {
                 node: child,
@@ -390,8 +395,8 @@ fn walk(
         *cur = path.display().to_string();
     }
 
-    let sub = |(name, p, m): (String, PathBuf, fs::Metadata)| {
-        walk(&p, name, &m, depth + 1, progress, links)
+    let sub = |(name, p, m): (OsString, PathBuf, fs::Metadata)| {
+        walk(&p, &name, &m, depth + 1, progress, links)
     };
     let mut children: Vec<Built> = if depth < PARALLEL_DEPTH && dirs.len() > 1 {
         dirs.into_par_iter().map(sub).collect()
@@ -1935,6 +1940,7 @@ mod tests {
     fn file(name: &str, parent: u32, size: u64) -> Node {
         Node {
             name: name.into(),
+            raw_name: None,
             parent: Some(parent),
             children: vec![],
             kind: Kind::File,
@@ -2003,6 +2009,192 @@ mod tests {
         assert_eq!(t.repo_folder(1), Some(PathBuf::from("/r/repo")));
         assert_eq!(t.repo_folder(2), None);
         assert_eq!(t.repo_folder(4), None);
+    }
+
+    /// An empty folder of this test's own, under the system's temporary folder.
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustdu-scan-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn scanned(dir: &Path) -> Tree {
+        scan(dir, &Progress::default()).expect("the folder can be read")
+    }
+
+    fn named<'a>(tree: &'a Tree, name: &str) -> (u32, &'a Node) {
+        let idx = (0..tree.nodes.len())
+            .find(|&i| tree.nodes[i].name == name)
+            .unwrap_or_else(|| panic!("{name} is in the tree"));
+        (idx as u32, &tree.nodes[idx])
+    }
+
+    #[test]
+    fn an_empty_folder_is_listed_with_nothing_in_it() {
+        let dir = temp("empty");
+        fs::create_dir(dir.join("hollow")).unwrap();
+        let tree = scanned(&dir);
+        let (_, hollow) = named(&tree, "hollow");
+        assert_eq!(hollow.kind, Kind::Dir);
+        assert!(hollow.children.is_empty());
+        assert_eq!((hollow.files, hollow.dirs, hollow.items()), (0, 0, 0));
+        assert_eq!(hollow.logical, 0);
+        assert!(!hollow.is_unreadable && !hollow.is_skipped);
+        assert_eq!((tree.root().files, tree.root().dirs), (0, 1));
+        assert_eq!(tree.root().unreadable, 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Unix only: on Windows the scanner does not ask for link counts, which would take opening
+    // every file.
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_are_counted_once() {
+        let dir = temp("hardlinks");
+        fs::create_dir(dir.join("sub")).unwrap();
+        fs::write(dir.join("first.bin"), vec![b'h'; 9000]).unwrap();
+        fs::hard_link(dir.join("first.bin"), dir.join("second.bin")).unwrap();
+        fs::hard_link(dir.join("first.bin"), dir.join("sub/third.bin")).unwrap();
+        fs::write(dir.join("alone.bin"), vec![b'a'; 1000]).unwrap();
+        let tree = scanned(&dir);
+        let root = tree.root();
+        assert_eq!(root.files, 4, "every name is listed");
+        assert_eq!(root.logical, 10_000, "the shared content counts once");
+        let links: Vec<&Node> = ["first.bin", "second.bin", "third.bin"]
+            .iter()
+            .map(|n| named(&tree, n).1)
+            .collect();
+        assert_eq!(links.iter().filter(|n| n.hard_dup).count(), 2);
+        assert_eq!(links.iter().map(|n| n.logical).sum::<u64>(), 9000);
+        let counted = links.iter().find(|n| !n.hard_dup).unwrap();
+        assert!(counted.allocated >= 9000, "one name carries the space");
+        for n in links.iter().filter(|n| n.hard_dup) {
+            assert_eq!((n.logical, n.allocated), (0, 0));
+        }
+        assert!(!named(&tree, "alone.bin").1.hard_dup);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_listed_but_never_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("symlinks");
+        let outside = temp("symlinks-outside");
+        fs::write(outside.join("huge.bin"), vec![b'x'; 50_000]).unwrap();
+        fs::create_dir(dir.join("real")).unwrap();
+        fs::write(dir.join("real/data.bin"), vec![b'd'; 4000]).unwrap();
+        symlink(dir.join("real/data.bin"), dir.join("to-file")).unwrap();
+        symlink(&outside, dir.join("to-dir")).unwrap();
+        symlink("nowhere", dir.join("dangling")).unwrap();
+        // Loops: to its own folder, to the scanned folder from deeper down, and to itself.
+        symlink(".", dir.join("real/here")).unwrap();
+        symlink(&dir, dir.join("real/up")).unwrap();
+        symlink("self", dir.join("self")).unwrap();
+        let tree = scanned(&dir);
+        for name in ["to-file", "to-dir", "dangling", "here", "up", "self"] {
+            let (_, link) = named(&tree, name);
+            assert_eq!(link.kind, Kind::Symlink, "{name}");
+            assert!(link.children.is_empty(), "{name} is not walked");
+            assert!(link.logical < 1024, "{name} has the size of a link");
+        }
+        let root = tree.root();
+        assert_eq!(root.dirs, 1, "a link to a folder is not a folder");
+        assert_eq!(root.files, 7, "data.bin and six links");
+        assert!(root.logical < 4000 + 6 * 1024, "no target is counted");
+        assert!(root.logical >= 4000);
+        assert!(!tree.nodes.iter().any(|n| n.name == "huge.bin"));
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_flagged_and_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("unreadable");
+        fs::create_dir_all(dir.join("open/locked")).unwrap();
+        fs::write(dir.join("open/locked/hidden.bin"), vec![b'x'; 3000]).unwrap();
+        fs::write(dir.join("open/seen.bin"), vec![b'y'; 2000]).unwrap();
+        let locked = dir.join("open/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let tree = scanned(&dir);
+        // Put back first: a failed assertion must not leave a folder that cannot be removed.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let root_user = unsafe { libc::geteuid() } == 0;
+        // Permission bits do not stop root, so there is nothing unreadable to see.
+        if !root_user {
+            let (_, node) = named(&tree, "locked");
+            assert!(node.is_unreadable);
+            assert_eq!(node.kind, Kind::Dir);
+            assert!(node.children.is_empty());
+            assert_eq!(node.unreadable, 1);
+            assert_eq!(named(&tree, "open").1.unreadable, 1, "counted upwards");
+            assert_eq!(tree.root().unreadable, 1);
+            assert_eq!(tree.root().dirs, 2, "still listed as a folder");
+            assert_eq!(tree.root().logical, 2000, "what could be read is counted");
+            assert!(!named(&tree, "open").1.is_unreadable);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_not_unicode_keep_their_real_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = temp("names");
+        let odd_dir = dir.join(OsStr::from_bytes(b"dir-\xFF"));
+        let odd_file = odd_dir.join(OsStr::from_bytes(b"caf\xE9.txt"));
+        // Some filesystems (APFS) refuse such names: there is nothing to scan then.
+        if fs::create_dir(&odd_dir).is_ok() && fs::write(&odd_file, vec![b'n'; 700]).is_ok() {
+            fs::write(dir.join("plain.txt"), b"p").unwrap();
+            let tree = scanned(&dir);
+            assert_eq!(tree.root().logical, 701);
+            let (idx, file) = named(&tree, "caf\u{FFFD}.txt");
+            assert_eq!(file.logical, 700);
+            assert_eq!(tree.path(idx), odd_file, "the path leads to the file");
+            assert!(fs::symlink_metadata(tree.path(idx)).is_ok());
+            let (dir_idx, _) = named(&tree, "dir-\u{FFFD}");
+            assert_eq!(tree.path(dir_idx), odd_dir);
+            assert_eq!(named(&tree, "plain.txt").1.raw_name, None);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_is_not_unicode_is_used_as_it_is_in_paths() {
+        let mut root = file("root", 0, 0);
+        root.parent = None;
+        root.kind = Kind::Dir;
+        let mut odd = file("caf\u{FFFD}", 0, 0);
+        odd.kind = Kind::Dir;
+        odd.raw_name = Some(OsString::from("the-real-name"));
+        let t = Tree {
+            root_path: PathBuf::from("/r"),
+            nodes: vec![root, odd, file("f.txt", 1, 1)],
+        };
+        assert_eq!(t.path(1), PathBuf::from("/r/the-real-name"));
+        assert_eq!(t.path(2), PathBuf::from("/r/the-real-name/f.txt"));
+        assert_eq!(t.folder_of(2), PathBuf::from("/r/the-real-name"));
+    }
+
+    #[test]
+    fn only_the_listed_mount_points_are_skipped() {
+        let skipped: &[&str] = if cfg!(target_os = "macos") {
+            &["/System/Volumes", "/Volumes", "/dev"]
+        } else if cfg!(windows) {
+            &[]
+        } else {
+            &["/proc", "/sys", "/dev", "/run"]
+        };
+        for path in skipped {
+            assert!(skip_dir(Path::new(path)), "{path}");
+        }
+        for path in ["/", "/Users", "/home", "/tmp", "/Volumes/Backup", "/dev/fd"] {
+            assert!(!skip_dir(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

@@ -3286,6 +3286,7 @@ mod tests {
     fn links_are_queued_until_taken() {
         let node = |name: &str, parent: Option<u32>, kind: Kind| scan::Node {
             name: name.into(),
+            raw_name: None,
             parent,
             children: vec![],
             kind,
