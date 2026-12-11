@@ -178,8 +178,8 @@ jobs:
           echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
           auth=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
-          ditto -c -k --keepParent "out/RustDU.app" "$RUNNER_TEMP/DiskExplorer.zip"
-          id="$(xcrun notarytool submit "$RUNNER_TEMP/DiskExplorer.zip" "${auth[@]}" --output-format json \
+          ditto -c -k --keepParent "out/RustDU.app" "$RUNNER_TEMP/RustDU.zip"
+          id="$(xcrun notarytool submit "$RUNNER_TEMP/RustDU.zip" "${auth[@]}" --output-format json \
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
           echo "Notarization submission: $id"
           xcrun notarytool wait "$id" "${auth[@]}" --timeout 5h || true # the status check below decides

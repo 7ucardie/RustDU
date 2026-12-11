@@ -1136,8 +1136,7 @@ pub mod ops {
 
         #[test]
         fn moves_within_a_volume_and_refuses_existing_targets() {
-            let dir =
-                std::env::temp_dir().join(format!("disk-explorer-ops-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("rustdu-ops-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("a/inner")).unwrap();
             fs::create_dir_all(dir.join("b")).unwrap();
@@ -1361,7 +1360,7 @@ mod tests {
 
     #[test]
     fn scans_a_temp_tree() {
-        let dir = std::env::temp_dir().join(format!("disk-explorer-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustdu-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sub/.git")).unwrap();
         fs::write(dir.join("sub/file.txt"), vec![b'x'; 5000]).unwrap();
