@@ -472,19 +472,7 @@ pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
 /// RustDU as a module of the Patina window: this process draws, Patina shows what it drew.
 /// Returns when Patina says Quit or goes away.
 pub fn serve_module() -> std::io::Result<()> {
-    let served = module::serve("RustDU", VERSION, App::embedded);
-    // `serve` leaves the writing to a thread of its own, and the process ends with `main`: wait
-    // until that thread let go of stdout, so its last messages are not lost. A Patina of another
-    // protocol gets only the hello, and needs it to say which side to update. Bounded, in case
-    // background work still holds a way to send.
-    let (done, wait) = mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::Write;
-        let _ = std::io::stdout().lock().flush();
-        let _ = done.send(());
-    });
-    let _ = wait.recv_timeout(Duration::from_secs(2));
-    served
+    module::serve("RustDU", VERSION, App::embedded)
 }
 
 impl module::Module for App {
