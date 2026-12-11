@@ -177,5 +177,4 @@ src/scan.rs        tree walk (parallel), sizes, permissions per OS, git probe
 src/gui.rs         window: tree, largest files, git repos, inspector, status bar
 assets/            icon (png for macOS and the window, ico for Windows)
 packaging/         macOS .app script and entitlements, Windows Inno Setup installer, Linux .deb and tarball
-legacy/swift/      the first SwiftUI version, kept for reference
 ```
