@@ -40,6 +40,37 @@ permissions, owners, git state and last activity. Rust and egui, for macOS, Wind
 
 ![RustDU](assets/screenshot.png)
 
+## Install
+
+Download the file for your system from the [latest release](https://github.com/7ucardie/RustDU/releases/latest).
+`<version>` below is the release number, such as `0.3.2`.
+
+| System | File | Install |
+| --- | --- | --- |
+| Windows x64 | `rustdu-<version>-windows-amd64-setup.exe` | Run it: a per-user installer, no administrator rights needed |
+| | `rustdu-<version>-windows-amd64.exe` or `.zip` | Portable: run `rustdu.exe` from anywhere |
+| macOS, Apple Silicon | `rustdu-<version>-darwin-arm64.tar.gz` | Unpack and move `RustDU.app` to Applications |
+| macOS, Intel | `rustdu-<version>-darwin-amd64.tar.gz` | The same |
+| Debian, Ubuntu | `rustdu-<version>-linux-amd64.deb` or `-arm64.deb` | `sudo apt install ./rustdu-<version>-linux-amd64.deb` |
+| Other Linux | `rustdu-<version>-linux-amd64.tar.gz` or `-arm64.tar.gz` | `tar -xzf rustdu-<version>-linux-amd64.tar.gz -C ~/.local --strip-components=1` |
+
+**macOS**: a release whose notes say its builds are not signed with a Developer ID is stopped by Gatekeeper
+on first start. Allow it once under System Settings › Privacy & Security › Open Anyway.
+
+**Windows**: the binaries are not code-signed, so SmartScreen may ask before the first run.
+
+**Linux**: Wayland or X11, and glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). The tarball puts
+`bin/rustdu`, the desktop entry and the icon under `~/.local`.
+
+To check a download, compare it with `SHA256SUMS` from the same release, or verify its build provenance:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS      # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS
+gh attestation verify rustdu-<version>-linux-amd64.deb --repo 7ucardie/RustDU
+```
+
+Or build it yourself: see [Build and run](#build-and-run).
+
 ## What it shows
 
 **Volumes**: every disk with a capacity gauge (green, orange from 80%, red from 92%), total, used and free,
