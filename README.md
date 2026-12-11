@@ -206,6 +206,8 @@ release with checksums and provenance attestations. A tag with a hyphen makes a 
 src/main.rs        entry point, optional folder argument
 src/scan.rs        tree walk (parallel), sizes, permissions per OS, git probe
 src/gui.rs         window: tree, largest files, git repos, inspector, status bar
+src/cache.rs       the last scan, kept in the user's cache folder for the next launch
+src/tray.rs        menu bar icon on macOS and notification area icon on Windows
 assets/            icon (png for macOS and the window, ico for Windows)
 packaging/         macOS .app script and entitlements, Windows Inno Setup installer, Linux .deb and tarball
 legacy/swift/      the first SwiftUI version, kept for reference
