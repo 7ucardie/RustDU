@@ -1,0 +1,9 @@
+//! RustDU as a library: the standalone app (`run`) and the same app as a section of another eframe
+//! window (`App::embedded`), which is how the Patina suite shows it.
+
+mod cache;
+mod gui;
+mod scan;
+mod tray;
+
+pub use gui::{App, Link, run};

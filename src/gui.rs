@@ -103,6 +103,15 @@ struct Sort {
     desc: bool,
 }
 
+/// Something RustDU asks a sibling app of the Patina suite to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// The processes running in or using this folder (Redline).
+    Processes(PathBuf),
+    /// The project this folder belongs to (Hangar).
+    Project(PathBuf),
+}
+
 enum Action {
     Toggle(u32),
     Select { idx: u32, toggle: bool, range: bool },
@@ -111,6 +120,8 @@ enum Action {
     Terminal(u32),
     ScanFolder(u32),
     ScanPath(PathBuf),
+    LinkProcesses(u32),
+    LinkProject(u32),
     AskTrash,
     AskMove,
 }
@@ -203,71 +214,109 @@ pub struct App {
     bin_op: Option<BinOp>,
     bin_confirm: Option<BinConfirm>,
     message: String,
+    /// Shown inside another app's window, which owns the tray, the theme and the close button.
+    embedded: bool,
+    links: Vec<Link>,
 }
 
-pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = App {
-        tree: None,
-        root_path: None,
-        root_volume: None,
-        scan: None,
-        generation: 0,
-        elapsed: 0.0,
-        scanned_at: 0,
-        restored: false,
-        restore_rx: None,
-        tray: None,
-        progress_snapshot: (0, 0, String::new()),
-        cancelled: false,
-        git_rx: None,
-        git_done: 0,
-        largest: Vec::new(),
-        repos: Vec::new(),
-        expanded: HashSet::new(),
-        rows: Vec::new(),
-        rows_dirty: false,
-        selected: BTreeSet::new(),
-        anchor: None,
-        sort: Sort {
-            col: Col::Size,
-            desc: true,
-        },
-        sort_largest: Sort {
-            col: Col::Size,
-            desc: true,
-        },
-        sort_repos: Sort {
-            col: Col::Size,
-            desc: true,
-        },
-        tab: Tab::Volumes,
-        size_mode: SizeMode::OnDisk,
-        folders_only: false,
-        show_inspector: true,
-        theme: "system",
-        owners: HashMap::new(),
-        confirm_trash: false,
-        op: None,
-        volumes: Vec::new(),
-        volumes_at: None,
-        bin: Vec::new(),
-        bin_rx: None,
-        bin_loaded: false,
-        bin_error: String::new(),
-        bin_sel: BTreeSet::new(),
-        bin_op: None,
-        bin_confirm: None,
-        message: String::new(),
-    };
-    if let Some(p) = start {
-        app.start_scan(p);
-    } else {
+impl App {
+    fn new(embedded: bool) -> Self {
+        App {
+            tree: None,
+            root_path: None,
+            root_volume: None,
+            scan: None,
+            generation: 0,
+            elapsed: 0.0,
+            scanned_at: 0,
+            restored: false,
+            restore_rx: None,
+            tray: None,
+            progress_snapshot: (0, 0, String::new()),
+            cancelled: false,
+            git_rx: None,
+            git_done: 0,
+            largest: Vec::new(),
+            repos: Vec::new(),
+            expanded: HashSet::new(),
+            rows: Vec::new(),
+            rows_dirty: false,
+            selected: BTreeSet::new(),
+            anchor: None,
+            sort: Sort {
+                col: Col::Size,
+                desc: true,
+            },
+            sort_largest: Sort {
+                col: Col::Size,
+                desc: true,
+            },
+            sort_repos: Sort {
+                col: Col::Size,
+                desc: true,
+            },
+            tab: Tab::Volumes,
+            size_mode: SizeMode::OnDisk,
+            folders_only: false,
+            show_inspector: true,
+            theme: "system",
+            owners: HashMap::new(),
+            confirm_trash: false,
+            op: None,
+            volumes: Vec::new(),
+            volumes_at: None,
+            bin: Vec::new(),
+            bin_rx: None,
+            bin_loaded: false,
+            bin_error: String::new(),
+            bin_sel: BTreeSet::new(),
+            bin_op: None,
+            bin_confirm: None,
+            message: String::new(),
+            embedded,
+            links: Vec::new(),
+        }
+    }
+
+    /// For use inside another window: no tray icon, no theme change on the shared context,
+    /// no handling of the window's close button, and the link actions are shown.
+    pub fn embedded(ctx: &egui::Context) -> Self {
+        let mut app = Self::new(true);
+        app.load_last_scan(Some(ctx.clone()));
+        app
+    }
+
+    /// Scan this folder now (what a folder argument does at startup).
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        self.start_scan(folder);
+    }
+
+    /// The requests for sibling apps raised since the last call.
+    pub fn take_links(&mut self) -> Vec<Link> {
+        std::mem::take(&mut self.links)
+    }
+
+    fn load_last_scan(&mut self, wake: Option<egui::Context>) {
         // A big cache takes a moment to read: the window opens meanwhile.
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(cache::load());
+            // A host that is showing another section does not repaint on our behalf.
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
         });
-        app.restore_rx = Some(rx);
+        self.restore_rx = Some(rx);
+    }
+}
+
+/// Standalone entry point: `start` is scanned at once, without it the last scan is shown again.
+pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = App::new(false);
+    if let Some(p) = start {
+        app.start_scan(p);
+    } else {
+        app.load_last_scan(None);
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -519,13 +568,12 @@ impl App {
                     .collect();
                 ctx.copy_text(text.join("\n"));
             }
-            Action::Terminal(i) => {
-                let p = tree.path(i);
-                open_terminal(if tree.nodes[i as usize].is_dir() {
-                    &p
-                } else {
-                    p.parent().unwrap_or(&p)
-                });
+            Action::Terminal(i) => open_terminal(&tree.folder_of(i)),
+            Action::LinkProcesses(i) => self.links.push(Link::Processes(tree.folder_of(i))),
+            Action::LinkProject(i) => {
+                if let Some(p) = tree.repo_folder(i) {
+                    self.links.push(Link::Project(p));
+                }
             }
             Action::ScanFolder(i) => {
                 let p = tree.path(i);
@@ -1185,7 +1233,55 @@ fn compare(tree: &Tree, sort: Sort, mode: SizeMode, a: u32, b: u32) -> std::cmp:
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        App::logic(self, ctx, true);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        App::ui(self, ui);
+    }
+}
+
+impl App {
+    /// Background work for every frame. Keyboard shortcuts and dropped files are only
+    /// handled when `active` (the section is the one on screen).
+    pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         self.poll();
+        if active {
+            self.handle_input(ctx);
+        }
+        if active && self.tab == Tab::Volumes {
+            self.refresh_volumes(false);
+        }
+        if self.tab != Tab::Bin {
+            // Reload next time the Trash is opened.
+            self.bin_loaded = false;
+        }
+        if self.rows_dirty {
+            self.rebuild_rows();
+        }
+        if !self.embedded {
+            let closing = ctx.input(|i| i.viewport().close_requested());
+            if tray::quit_requested() {
+                if !closing {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            } else if closing && self.tray.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                tray::hide_app();
+            }
+        }
+        if self.busy()
+            || self.git_done < self.repos.len()
+            || self.bin_rx.is_some()
+            || self.restore_rx.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        } else if active && self.tab == Tab::Volumes {
+            ctx.request_repaint_after(VOLUME_REFRESH);
+        }
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN_KEY)) {
             self.choose_folder();
         }
@@ -1218,37 +1314,10 @@ impl eframe::App for App {
         if let Some(dir) = dropped.into_iter().find(|p| p.is_dir()) {
             self.start_scan(dir);
         }
-        if self.tab == Tab::Volumes {
-            self.refresh_volumes(false);
-        }
-        if self.tab != Tab::Bin {
-            // Reload next time the Trash is opened.
-            self.bin_loaded = false;
-        }
-        if self.rows_dirty {
-            self.rebuild_rows();
-        }
-        let closing = ctx.input(|i| i.viewport().close_requested());
-        if tray::quit_requested() {
-            if !closing {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        } else if closing && self.tray.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            tray::hide_app();
-        }
-        if self.busy()
-            || self.git_done < self.repos.len()
-            || self.bin_rx.is_some()
-            || self.restore_rx.is_some()
-        {
-            ctx.request_repaint_after(Duration::from_millis(150));
-        } else if self.tab == Tab::Volumes {
-            ctx.request_repaint_after(VOLUME_REFRESH);
-        }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Draws the whole app into `ui`.
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.top_bar(ui);
         self.status_bar(ui);
@@ -1287,9 +1356,7 @@ impl eframe::App for App {
         self.trash_dialog(&ctx);
         self.bin_dialog(&ctx);
     }
-}
 
-impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let scanning = self.scanning();
         let ctx = ui.ctx().clone();
@@ -1329,10 +1396,12 @@ impl App {
                     {
                         self.stop_scan();
                     }
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        tray::request_quit();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if !self.embedded {
+                        ui.separator();
+                        if ui.button("Quit").clicked() {
+                            tray::request_quit();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                 });
                 ui.menu_button("Edit", |ui| {
@@ -1397,12 +1466,16 @@ impl App {
                             self.size_mode_changed();
                         }
                     }
-                    ui.separator();
-                    ui.label("Theme");
-                    for (key, label) in [("system", "System"), ("dark", "Dark"), ("light", "Light")]
-                    {
-                        if ui.radio_value(&mut self.theme, key, label).changed() {
-                            apply_theme(ui.ctx(), key);
+                    // The host owns the visuals of a shared window.
+                    if !self.embedded {
+                        ui.separator();
+                        ui.label("Theme");
+                        for (key, label) in
+                            [("system", "System"), ("dark", "Dark"), ("light", "Light")]
+                        {
+                            if ui.radio_value(&mut self.theme, key, label).changed() {
+                                apply_theme(ui.ctx(), key);
+                            }
                         }
                     }
                 });
@@ -1768,6 +1841,7 @@ impl App {
         let mode = self.size_mode;
         let sort = self.sort;
         let sel_count = self.selected.len();
+        let embedded = self.embedded;
         let mut header_clicks: Vec<Col> = Vec::new();
         let table = TableBuilder::new(ui)
             .id_salt("tree")
@@ -1847,7 +1921,7 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new(owner.as_str()).weak()).truncate());
                 });
                 row.col(|ui| git_cell(ui, n, now));
-                row_interactions(&row, idx, n.is_dir(), in_sel, sel_count, actions);
+                row_interactions(&row, n, idx, in_sel, sel_count, embedded, actions);
             });
         });
         for col in header_clicks {
@@ -1868,6 +1942,7 @@ impl App {
         let mode = self.size_mode;
         let sort = self.sort_largest;
         let sel_count = self.selected.len();
+        let embedded = self.embedded;
         let Self {
             tree,
             largest,
@@ -1944,7 +2019,7 @@ impl App {
                         ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate())
                             .on_hover_text(p.display().to_string());
                     });
-                    row_interactions(&row, idx, false, in_sel, sel_count, actions);
+                    row_interactions(&row, n, idx, in_sel, sel_count, embedded, actions);
                 });
             });
         for col in header_clicks {
@@ -1968,6 +2043,7 @@ impl App {
         let mode = self.size_mode;
         let sort = self.sort_repos;
         let sel_count = self.selected.len();
+        let embedded = self.embedded;
         let Self {
             tree,
             repos,
@@ -2105,7 +2181,7 @@ impl App {
                             .truncate(),
                         );
                     });
-                    row_interactions(&row, idx, true, in_sel, sel_count, actions);
+                    row_interactions(&row, n, idx, in_sel, sel_count, embedded, actions);
                 });
             });
         for col in header_clicks {
@@ -2131,6 +2207,7 @@ impl App {
             self.owner_of(idx)
         };
         let busy = self.op.is_some();
+        let embedded = self.embedded;
         let Some(tree) = &self.tree else { return };
         let Some(n) = tree.nodes.get(idx as usize) else {
             return;
@@ -2306,6 +2383,14 @@ impl App {
                         if !multi && n.is_dir() && idx != 0 && ui.button("Scan this folder").clicked() {
                             action = Some(Action::ScanFolder(idx));
                         }
+                        if embedded && !multi {
+                            if ui.button("Processes using this folder").clicked() {
+                                action = Some(Action::LinkProcesses(idx));
+                            }
+                            if n.is_dir() && n.is_git && ui.button("Open project in Hangar").clicked() {
+                                action = Some(Action::LinkProject(idx));
+                            }
+                        }
                     });
                     let can_change = !busy && selected.iter().any(|&i| i != 0);
                     ui.horizontal_wrapped(|ui| {
@@ -2438,12 +2523,14 @@ fn header_button(ui: &mut egui::Ui, col: Col, sort: Sort) -> egui::Response {
 
 fn row_interactions(
     row: &TableRow<'_, '_>,
+    node: &scan::Node,
     idx: u32,
-    is_dir: bool,
     in_sel: bool,
     sel_count: usize,
+    embedded: bool,
     actions: &mut Vec<Action>,
 ) {
+    let is_dir = node.is_dir();
     let r = row.response();
     let m = r.ctx.input(|i| i.modifiers);
     if r.clicked() {
@@ -2497,6 +2584,16 @@ fn row_interactions(
             }
             if ui.button("Expand / collapse").clicked() {
                 actions.push(Action::Toggle(idx));
+                ui.close();
+            }
+        }
+        if embedded && n == 1 {
+            if ui.button("Processes using this folder").clicked() {
+                actions.push(Action::LinkProcesses(idx));
+                ui.close();
+            }
+            if is_dir && node.is_git && ui.button("Open project in Hangar").clicked() {
+                actions.push(Action::LinkProject(idx));
                 ui.close();
             }
         }
@@ -2968,6 +3065,56 @@ fn open_terminal(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_queued_until_taken() {
+        let node = |name: &str, parent: Option<u32>, kind: Kind| scan::Node {
+            name: name.into(),
+            parent,
+            children: vec![],
+            kind,
+            logical: 0,
+            allocated: 0,
+            modified: 0,
+            newest: 0,
+            files: 0,
+            dirs: 0,
+            unreadable: 0,
+            is_unreadable: false,
+            is_skipped: false,
+            is_git: false,
+            hard_dup: false,
+            mode: 0,
+            uid: 0,
+            gid: 0,
+            attrs: 0,
+            git: None,
+        };
+        let mut repo = node("repo", Some(0), Kind::Dir);
+        repo.is_git = true;
+        let mut app = App::new(true);
+        app.tree = Some(Tree {
+            root_path: PathBuf::from("/r"),
+            nodes: vec![
+                node("r", None, Kind::Dir),
+                repo,
+                node("main.rs", Some(1), Kind::File),
+            ],
+        });
+        let ctx = egui::Context::default();
+        app.apply(Action::LinkProcesses(2), &ctx);
+        app.apply(Action::LinkProject(1), &ctx);
+        // Not a repository: nothing for Hangar to open.
+        app.apply(Action::LinkProject(0), &ctx);
+        assert_eq!(
+            app.take_links(),
+            vec![
+                Link::Processes(PathBuf::from("/r/repo")),
+                Link::Project(PathBuf::from("/r/repo")),
+            ]
+        );
+        assert!(app.take_links().is_empty());
+    }
 
     #[test]
     fn file_uri_escapes_what_a_uri_or_dbus_send_would_misread() {

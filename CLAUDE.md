@@ -25,4 +25,7 @@ most Windows-only mistakes.
 - The last scan is cached in the user's cache folder (src/cache.rs), never inside the scanned tree. Bump
   `MAGIC` when the layout changes.
 - Git is read-only: `--no-optional-locks`, `core.fsmonitor=false`, no prompts.
+- The crate is a library (src/lib.rs) with a thin binary. Patina embeds it with `App::embedded`: anything
+  that touches the window, the tray or the theme of the context must be skipped when `embedded` is set, and
+  the public names in src/lib.rs are a contract with Patina.
 - Comment only the why. Update README.md when a column, action or script changes.
