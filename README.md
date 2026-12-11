@@ -29,7 +29,7 @@
 </p>
 <p align="center">
   <img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-edition%202024-DEA584.svg?logo=rust&logoColor=white&style=for-the-badge">
-  <img alt="egui 0.37" src="https://img.shields.io/badge/egui-0.37-FF5722.svg?style=for-the-badge">
+  <img alt="egui 0.38" src="https://img.shields.io/badge/egui-0.38-FF5722.svg?style=for-the-badge">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D6.svg?style=for-the-badge">
   <img alt="macOS arm64 and x64" src="https://img.shields.io/badge/macOS-arm64%20%7C%20x64-000000.svg?logo=apple&logoColor=white&style=for-the-badge">
   <img alt="Linux x64 and arm64" src="https://img.shields.io/badge/Linux-x64%20%7C%20arm64-FCC624.svg?logo=linux&logoColor=black&style=for-the-badge">

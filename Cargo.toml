@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/7ucardie/RustDU"
 
 [dependencies]
-chrono = "0.4.45"
+chrono = "0.4.46"
 eframe = "0.38.0"
 egui_extras = { version = "0.38.0", default-features = false }
 rayon = "1.12.0"
