@@ -101,7 +101,8 @@ size and remote.
 
 **Trash / Recycle Bin**: what is in the bin with size, item count, deletion date and original location.
 Restore (Windows and Linux; macOS keeps Put Back in Finder, Reveal opens the item there), Delete permanently
-and Empty, each behind a confirmation.
+and Empty, each behind a confirmation. Restore is all or nothing: when something already sits where an item
+came from, nothing is restored and the message names what is in the way.
 
 **Inspector** (right): all of the above for the selection, plus octal mode, uid/gid, whether you can write,
 compression savings, and the actions Reveal, Copy path, Open terminal, Scan this folder, Move to…, Move to
@@ -112,6 +113,12 @@ selects all visible rows. Right-click for Reveal, Copy paths, Open terminal, Sca
 folder picker; across volumes it copies and then deletes) and Move to Trash…, whose dialog also offers
 Delete permanently. Operations run in the background and the tree updates when they finish. Delete or
 Backspace opens the Trash dialog for the selection.
+
+A move never replaces anything: a name that is taken at the destination is refused, and so is a move of a
+folder into itself. Across volumes the original is removed only after everything was copied; if the copy
+fails, what it made is taken away again and the original stays. Symbolic links are moved as links, never
+their targets (on Windows making a link needs Developer Mode or administrator rights; without them the move
+is refused). Pipes, sockets and devices are not copied to another volume: a folder holding one stays put.
 
 Double-click a folder to expand it and a file to reveal it. Drop a folder on the window to scan it.
 ⌘O / Ctrl+O opens a folder, ⌘R / Ctrl+R rescans, ⌘. stops.

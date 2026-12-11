@@ -1063,6 +1063,7 @@ mod volumes_impl {
 
 pub mod ops {
     use std::fs;
+    use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1070,71 +1071,165 @@ pub mod ops {
         trash::delete(path).map_err(|e| e.to_string())
     }
 
+    /// Removes the item itself: a link is removed, never what it points to.
     pub fn delete_permanently(path: &Path) -> Result<(), String> {
-        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if meta.is_dir() {
+        let ft = fs::symlink_metadata(path)
+            .map_err(|e| e.to_string())?
+            .file_type();
+        if ft.is_dir() {
             fs::remove_dir_all(path)
+        } else if is_dir_link(&ft) {
+            fs::remove_dir(path)
         } else {
             fs::remove_file(path)
         }
         .map_err(|e| e.to_string())
     }
 
+    /// Windows removes a link to a folder the way it removes a folder.
+    fn is_dir_link(ft: &fs::FileType) -> bool {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::FileTypeExt::is_symlink_dir(ft)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ft;
+            false
+        }
+    }
+
     /// Move `src` into `dest_dir`, copying and deleting when the destination is on another volume.
     /// `files` counts copied files for progress. Returns the new path.
     pub fn move_into(src: &Path, dest_dir: &Path, files: &AtomicUsize) -> Result<PathBuf, String> {
-        let name = src.file_name().ok_or("cannot move a root folder")?;
-        let dest = dest_dir.join(name);
-        if dest.exists() {
-            return Err(format!("{} already exists", dest.display()));
-        }
-        if dest.starts_with(src) {
-            return Err("cannot move a folder into itself".into());
-        }
+        let dest = destination(src, dest_dir)?;
         match fs::rename(src, &dest) {
             Ok(()) => Ok(dest),
             Err(e) if cross_device(&e) => {
-                copy_tree(src, &dest, files)?;
-                delete_permanently(src)?;
+                copy_then_delete(src, &dest, files)?;
                 Ok(dest)
             }
             Err(e) => Err(e.to_string()),
         }
     }
 
-    fn cross_device(e: &std::io::Error) -> bool {
+    /// Where `src` would land in `dest_dir`, or why it must not be moved there. Touches nothing.
+    fn destination(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
+        let name = src.file_name().ok_or("cannot move a root folder")?;
+        // Resolved, so a link or a `..` in either path cannot hide that one is inside the other.
+        // The item itself is not resolved: a link is moved as a link.
+        let real = |p: &Path| fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
+        let parent = match src.parent() {
+            Some(p) if !p.as_os_str().is_empty() => real(p)?,
+            _ => real(Path::new("."))?,
+        };
+        let into = real(dest_dir)?;
+        if into == parent {
+            return Err(format!(
+                "{} is already in {}",
+                name.to_string_lossy(),
+                dest_dir.display()
+            ));
+        }
+        if into.starts_with(parent.join(name)) {
+            return Err("cannot move a folder into itself".into());
+        }
+        let dest = dest_dir.join(name);
+        // Not `exists`: that follows links, and a link to nothing is still in the way. A rename
+        // would replace it without asking.
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err(format!("{} already exists", dest.display()));
+        }
+        Ok(dest)
+    }
+
+    fn cross_device(e: &io::Error) -> bool {
         // EXDEV on Unix, ERROR_NOT_SAME_DEVICE on Windows.
         e.raw_os_error() == Some(if cfg!(windows) { 17 } else { 18 })
     }
 
+    /// The move to another volume. The original is only removed after everything was copied.
+    fn copy_then_delete(src: &Path, dest: &Path, files: &AtomicUsize) -> Result<(), String> {
+        copy_tree(src, dest, files)?;
+        delete_permanently(src).map_err(|e| {
+            format!(
+                "copied to {}, but the original could not be removed: {e}",
+                dest.display()
+            )
+        })
+    }
+
+    /// Copy `src` to `dest`, which must not exist. A copy that fails takes away what it made.
     fn copy_tree(src: &Path, dest: &Path, files: &AtomicUsize) -> Result<(), String> {
-        let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let mut created = false;
+        let mut dirs = Vec::new();
+        let result = copy_entry(src, dest, files, Some(&mut created), &mut dirs);
+        match result {
+            Ok(()) => {
+                // Last and deepest first: a folder that is read-only could not be filled or tidied.
+                for (dir, meta) in dirs {
+                    let _ = fs::set_permissions(&dir, meta.permissions());
+                    if let Ok(m) = meta.modified() {
+                        let _ = fs::File::open(&dir).and_then(|f| f.set_modified(m));
+                    }
+                }
+            }
+            // Only when this copy made `dest`: something that was already there is not ours.
+            Err(_) if created => {
+                let _ = delete_permanently(dest);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn copy_entry(
+        src: &Path,
+        dest: &Path,
+        files: &AtomicUsize,
+        top: Option<&mut bool>,
+        dirs: &mut Vec<(PathBuf, fs::Metadata)>,
+    ) -> Result<(), String> {
+        let at = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
+        let made = |top: Option<&mut bool>| {
+            if let Some(created) = top {
+                *created = true;
+            }
+        };
+        let meta = fs::symlink_metadata(src).map_err(|e| at(src, e))?;
         let ft = meta.file_type();
         if ft.is_symlink() {
-            let target = fs::read_link(src).map_err(|e| format!("{}: {e}", src.display()))?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, dest)
-                .map_err(|e| format!("{}: {e}", dest.display()))?;
-            #[cfg(windows)]
-            {
-                let _ = target;
-                return Err(format!(
-                    "{}: symbolic links are not copied on Windows",
-                    src.display()
-                ));
-            }
-            #[cfg(not(windows))]
+            let target = fs::read_link(src).map_err(|e| at(src, e))?;
+            make_link(&target, dest, &ft)?;
+            made(top);
             return Ok(());
         }
         if ft.is_dir() {
-            fs::create_dir(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-            for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                copy_tree(&entry.path(), &dest.join(entry.file_name()), files)?;
+            fs::create_dir(dest).map_err(|e| at(dest, e))?;
+            made(top);
+            for entry in fs::read_dir(src).map_err(|e| at(src, e))? {
+                let entry = entry.map_err(|e| at(src, e))?;
+                let to = dest.join(entry.file_name());
+                copy_entry(&entry.path(), &to, files, None, dirs)?;
             }
+            dirs.push((dest.to_path_buf(), meta));
             return Ok(());
         }
-        fs::copy(src, dest).map_err(|e| format!("{}: {e}", src.display()))?;
+        if !ft.is_file() {
+            // Reading a pipe or a device would wait forever or copy something endless.
+            return Err(format!(
+                "{}: only files, folders and links can be moved to another volume",
+                src.display()
+            ));
+        }
+        // Reserved first: `fs::copy` would replace a file that appeared at the destination.
+        fs::File::create_new(dest).map_err(|e| at(dest, e))?;
+        made(top);
+        fs::copy(src, dest).map_err(|e| at(src, e))?;
+        let copied = fs::metadata(dest).map_err(|e| at(dest, e))?.len();
+        if copied != meta.len() {
+            return Err(format!("{}: changed while it was copied", src.display()));
+        }
         if let Ok(m) = meta.modified() {
             let _ = fs::File::options()
                 .write(true)
@@ -1145,9 +1240,52 @@ pub mod ops {
         Ok(())
     }
 
+    #[cfg(unix)]
+    fn make_link(target: &Path, dest: &Path, _link: &fs::FileType) -> Result<(), String> {
+        std::os::unix::fs::symlink(target, dest).map_err(|e| format!("{}: {e}", dest.display()))
+    }
+
+    #[cfg(windows)]
+    fn make_link(target: &Path, dest: &Path, link: &fs::FileType) -> Result<(), String> {
+        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+        if link.is_symlink_dir() {
+            symlink_dir(target, dest)
+        } else {
+            symlink_file(target, dest)
+        }
+        .map_err(|e| {
+            format!(
+                "{}: the link could not be made ({e}). Windows needs Developer Mode or \
+                 administrator rights to create symbolic links; nothing was moved.",
+                dest.display()
+            )
+        })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// An empty folder of this test's own, under the system's temporary folder.
+        fn temp(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("rustdu-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        #[cfg(unix)]
+        fn chmod(path: &Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        /// Permission bits do not stop root, so tests that rely on them cannot run as root.
+        #[cfg(unix)]
+        fn is_root() -> bool {
+            // SAFETY: geteuid has no preconditions.
+            unsafe { libc::geteuid() == 0 }
+        }
 
         #[test]
         fn moves_within_a_volume_and_refuses_existing_targets() {
@@ -1171,13 +1309,267 @@ pub mod ops {
             delete_permanently(&dir).unwrap();
             assert!(!dir.exists());
         }
+
+        #[test]
+        fn the_copy_path_moves_a_whole_tree() {
+            let dir = temp("copy-move");
+            let src = dir.join("src");
+            fs::create_dir_all(src.join("deep/er")).unwrap();
+            fs::create_dir(src.join("empty")).unwrap();
+            fs::write(src.join("top.txt"), b"top").unwrap();
+            fs::write(src.join("deep/er/data.bin"), vec![7u8; 70_000]).unwrap();
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+            fs::File::options()
+                .write(true)
+                .open(src.join("top.txt"))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            let dest = dir.join("other-volume").join("src");
+            fs::create_dir(dir.join("other-volume")).unwrap();
+            let files = AtomicUsize::new(0);
+            copy_then_delete(&src, &dest, &files).unwrap();
+            assert!(!src.exists(), "the original is gone after a complete copy");
+            assert_eq!(files.load(Ordering::Relaxed), 2);
+            assert_eq!(fs::read(dest.join("top.txt")).unwrap(), b"top");
+            assert_eq!(
+                fs::read(dest.join("deep/er/data.bin")).unwrap(),
+                vec![7u8; 70_000]
+            );
+            assert!(dest.join("empty").is_dir());
+            assert_eq!(
+                fs::metadata(dest.join("top.txt"))
+                    .unwrap()
+                    .modified()
+                    .unwrap(),
+                old
+            );
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_copy_path_keeps_folder_permissions() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp("copy-modes");
+            let src = dir.join("src");
+            fs::create_dir_all(src.join("private/inner")).unwrap();
+            fs::write(src.join("private/inner/secret"), b"s").unwrap();
+            chmod(&src.join("private"), 0o700);
+            // Read-only folders too: they are filled before they are closed.
+            chmod(&src.join("private/inner"), 0o500);
+            let dest = dir.join("dest");
+            copy_tree(&src, &dest, &AtomicUsize::new(0)).unwrap();
+            let mode = |p: &str| fs::metadata(dest.join(p)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode("private"), 0o700);
+            assert_eq!(mode("private/inner"), 0o500);
+            assert_eq!(fs::read(dest.join("private/inner/secret")).unwrap(), b"s");
+            for root in [&src, &dest] {
+                chmod(&root.join("private/inner"), 0o700);
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_failed_copy_leaves_no_partial_destination_and_keeps_the_source() {
+            if is_root() {
+                return;
+            }
+            let dir = temp("copy-fails");
+            let src = dir.join("src");
+            // Whatever order the folder is read in, something is copied before or after the
+            // file that cannot be read.
+            for sub in ["a", "b", "c"] {
+                fs::create_dir_all(src.join(sub)).unwrap();
+                fs::write(src.join(sub).join("ok.txt"), sub).unwrap();
+            }
+            fs::write(src.join("b/locked.txt"), b"secret").unwrap();
+            chmod(&src.join("b/locked.txt"), 0o000);
+            let dest = dir.join("dest");
+            let err = copy_then_delete(&src, &dest, &AtomicUsize::new(0)).unwrap_err();
+            assert!(err.contains("locked.txt"), "{err}");
+            assert!(
+                fs::symlink_metadata(&dest).is_err(),
+                "the partial copy is removed"
+            );
+            chmod(&src.join("b/locked.txt"), 0o600);
+            for sub in ["a", "b", "c"] {
+                assert_eq!(
+                    fs::read_to_string(src.join(sub).join("ok.txt")).unwrap(),
+                    sub
+                );
+            }
+            assert_eq!(fs::read(src.join("b/locked.txt")).unwrap(), b"secret");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_copy_into_a_read_only_place_fails_and_keeps_the_source() {
+            if is_root() {
+                return;
+            }
+            let dir = temp("copy-readonly");
+            fs::create_dir(dir.join("locked")).unwrap();
+            fs::write(dir.join("f.txt"), b"keep").unwrap();
+            chmod(&dir.join("locked"), 0o500);
+            let dest = dir.join("locked/f.txt");
+            assert!(copy_then_delete(&dir.join("f.txt"), &dest, &AtomicUsize::new(0)).is_err());
+            assert_eq!(fs::read(dir.join("f.txt")).unwrap(), b"keep");
+            chmod(&dir.join("locked"), 0o700);
+            assert!(fs::symlink_metadata(&dest).is_err());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn links_are_copied_as_links_and_their_targets_left_alone() {
+            use std::os::unix::fs::symlink;
+            let dir = temp("copy-links");
+            fs::create_dir_all(dir.join("outside")).unwrap();
+            fs::write(dir.join("outside/kept.txt"), b"kept").unwrap();
+            let src = dir.join("src");
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join("real.txt"), b"real").unwrap();
+            symlink("real.txt", src.join("to-file")).unwrap();
+            symlink(dir.join("outside"), src.join("to-dir")).unwrap();
+            symlink("nowhere", src.join("dangling")).unwrap();
+            symlink(".", src.join("loop")).unwrap();
+            let dest = dir.join("dest");
+            let files = AtomicUsize::new(0);
+            copy_then_delete(&src, &dest, &files).unwrap();
+            assert_eq!(files.load(Ordering::Relaxed), 1, "targets are not copied");
+            let link = |name: &str| fs::read_link(dest.join(name)).unwrap();
+            assert_eq!(link("to-file"), Path::new("real.txt"));
+            assert_eq!(link("to-dir"), dir.join("outside"));
+            assert_eq!(link("dangling"), Path::new("nowhere"));
+            assert_eq!(link("loop"), Path::new("."));
+            assert!(!src.exists());
+            assert_eq!(fs::read(dir.join("outside/kept.txt")).unwrap(), b"kept");
+
+            // A link that is itself the thing being moved.
+            symlink(dir.join("outside"), dir.join("alias")).unwrap();
+            copy_then_delete(&dir.join("alias"), &dest.join("alias"), &files).unwrap();
+            assert_eq!(
+                fs::read_link(dest.join("alias")).unwrap(),
+                dir.join("outside")
+            );
+            assert!(fs::symlink_metadata(dir.join("alias")).is_err());
+            assert_eq!(fs::read(dir.join("outside/kept.txt")).unwrap(), b"kept");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn deleting_a_link_keeps_what_it_points_to() {
+            let dir = temp("delete-link");
+            fs::create_dir(dir.join("target")).unwrap();
+            fs::write(dir.join("target/f"), b"x").unwrap();
+            std::os::unix::fs::symlink(dir.join("target"), dir.join("link")).unwrap();
+            delete_permanently(&dir.join("link")).unwrap();
+            assert!(fs::symlink_metadata(dir.join("link")).is_err());
+            assert!(dir.join("target/f").exists());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_pipe_stops_the_copy_instead_of_hanging_it() {
+            use std::os::unix::ffi::OsStrExt;
+            let dir = temp("copy-pipe");
+            let src = dir.join("src");
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join("f.txt"), b"f").unwrap();
+            let pipe = std::ffi::CString::new(src.join("pipe").as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid, nul-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+            let dest = dir.join("dest");
+            let err = copy_then_delete(&src, &dest, &AtomicUsize::new(0)).unwrap_err();
+            assert!(err.contains("pipe"), "{err}");
+            assert!(fs::symlink_metadata(&dest).is_err());
+            assert!(src.join("f.txt").exists() && fs::symlink_metadata(src.join("pipe")).is_ok());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn a_name_that_is_taken_at_the_destination_is_refused() {
+            let dir = temp("collide");
+            fs::create_dir_all(dir.join("from")).unwrap();
+            fs::create_dir_all(dir.join("to/folder")).unwrap();
+            fs::write(dir.join("from/file.txt"), b"new").unwrap();
+            fs::write(dir.join("to/file.txt"), b"old").unwrap();
+            fs::create_dir(dir.join("from/folder")).unwrap();
+            fs::write(dir.join("from/folder/new.txt"), b"new").unwrap();
+            fs::write(dir.join("to/folder/old.txt"), b"old").unwrap();
+            let files = AtomicUsize::new(0);
+            for name in ["file.txt", "folder"] {
+                let err = move_into(&dir.join("from").join(name), &dir.join("to"), &files);
+                assert!(err.unwrap_err().contains("already exists"));
+                // The copy path on its own, as when the name is taken after the check.
+                let from = dir.join("from").join(name);
+                assert!(copy_then_delete(&from, &dir.join("to").join(name), &files).is_err());
+            }
+            assert_eq!(fs::read(dir.join("to/file.txt")).unwrap(), b"old");
+            assert_eq!(fs::read(dir.join("from/file.txt")).unwrap(), b"new");
+            assert_eq!(fs::read(dir.join("to/folder/old.txt")).unwrap(), b"old");
+            assert!(!dir.join("to/folder/new.txt").exists());
+            assert_eq!(fs::read(dir.join("from/folder/new.txt")).unwrap(), b"new");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_link_to_nothing_at_the_destination_is_not_replaced() {
+            let dir = temp("collide-link");
+            fs::create_dir(dir.join("to")).unwrap();
+            fs::write(dir.join("f"), b"f").unwrap();
+            std::os::unix::fs::symlink("nowhere", dir.join("to/f")).unwrap();
+            let err = move_into(&dir.join("f"), &dir.join("to"), &AtomicUsize::new(0));
+            assert!(err.unwrap_err().contains("already exists"));
+            assert_eq!(
+                fs::read_link(dir.join("to/f")).unwrap(),
+                Path::new("nowhere")
+            );
+            assert_eq!(fs::read(dir.join("f")).unwrap(), b"f");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn a_move_into_itself_or_to_where_it_is_touches_nothing() {
+            let dir = temp("into-itself");
+            fs::create_dir_all(dir.join("a/inner")).unwrap();
+            fs::write(dir.join("a/inner/f.txt"), b"f").unwrap();
+            let files = AtomicUsize::new(0);
+            let a = dir.join("a");
+            let inside = move_into(&a, &dir.join("a/inner"), &files).unwrap_err();
+            assert!(inside.contains("into itself"), "{inside}");
+            assert!(move_into(&a, &a, &files).is_err());
+            // Spelled so that the paths do not look nested.
+            let dotted = dir.join("a/inner/../inner");
+            assert!(move_into(&a, &dotted, &files).is_err());
+            let same = move_into(&a, &dir, &files).unwrap_err();
+            assert!(same.contains("already in"), "{same}");
+            let file = dir.join("a/inner/f.txt");
+            assert!(move_into(&file, &dir.join("a/inner"), &files).is_err());
+            assert!(move_into(&a, &dir.join("missing"), &files).is_err());
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(dir.join("a/inner"), dir.join("shortcut")).unwrap();
+                let linked = move_into(&a, &dir.join("shortcut"), &files).unwrap_err();
+                assert!(linked.contains("into itself"), "{linked}");
+            }
+            assert_eq!(fs::read(&file).unwrap(), b"f");
+            assert_eq!(fs::read_dir(dir.join("a/inner")).unwrap().count(), 1);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
 
 // MARK: Trash / Recycle Bin
 
 pub mod bin {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// Restore works through the OS on Windows and Linux; macOS keeps "Put Back" inside Finder.
     pub const CAN_RESTORE: bool = !cfg!(target_os = "macos");
@@ -1215,22 +1607,77 @@ pub mod bin {
             // The parsing name of a recycled file is its $R path.
             PathBuf::from(&t.id)
         } else {
-            // id is .../info/<x>.trashinfo and the data lives at .../files/<x>.
-            let info = std::path::Path::new(&t.id);
-            let stem = info
-                .file_name()?
-                .to_string_lossy()
-                .strip_suffix(".trashinfo")?
-                .to_string();
-            info.parent()?.parent()?.join("files").join(stem)
+            freedesktop_data_path(Path::new(&t.id))?
         };
         p.exists().then_some(p)
     }
 
+    /// Where the freedesktop.org trash keeps the data of the item that `.../info/<x>.trashinfo`
+    /// describes: `.../files/<x>`.
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn freedesktop_data_path(info: &Path) -> Option<PathBuf> {
+        if info.extension()? != "trashinfo" {
+            return None;
+        }
+        Some(
+            info.parent()?
+                .parent()?
+                .join("files")
+                .join(info.file_stem()?),
+        )
+    }
+
+    /// Why these items cannot all go back where they came from, checked before any of them is
+    /// moved: the OS stops at the first one that is in the way and leaves the job half done.
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn restore_blocker(originals: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<String> {
+        for (i, path) in originals.iter().enumerate() {
+            if originals[..i].contains(path) {
+                return Some(format!(
+                    "More than one selected item came from {}: restore them one at a time.",
+                    path.display()
+                ));
+            }
+        }
+        let taken = originals.iter().find(|p| exists(p))?;
+        Some(format!(
+            "{} already exists: move or rename it, then restore again. Nothing was restored.",
+            taken.display()
+        ))
+    }
+
+    /// For the case `restore_blocker` cannot see coming: the place was taken in the meantime.
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn restore_error(e: &trash::Error) -> String {
+        match e {
+            trash::Error::RestoreCollision {
+                path,
+                remaining_items,
+            } => format!(
+                "{} already exists: move or rename it, then restore again. {} not restored.",
+                path.display(),
+                match remaining_items.len() {
+                    1 => "1 item was".to_string(),
+                    n => format!("{n} items were"),
+                }
+            ),
+            trash::Error::RestoreTwins { path, .. } => format!(
+                "More than one selected item came from {}: restore them one at a time.",
+                path.display()
+            ),
+            other => other.to_string(),
+        }
+    }
+
     #[cfg(not(target_os = "macos"))]
     pub fn restore(items: &[Item]) -> Result<(), String> {
+        let originals: Vec<PathBuf> = items.iter().filter_map(|i| i.original.clone()).collect();
+        // Not `exists`: a link to nothing is in the way too.
+        if let Some(why) = restore_blocker(&originals, |p| std::fs::symlink_metadata(p).is_ok()) {
+            return Err(why);
+        }
         trash::os_limited::restore_all(items.iter().map(|i| i.raw.clone()))
-            .map_err(|e| e.to_string())
+            .map_err(|e| restore_error(&e))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1242,18 +1689,8 @@ pub mod bin {
     pub fn list() -> Result<Vec<Item>, String> {
         use std::fs;
         use std::os::unix::fs::MetadataExt;
-        let home = std::env::home_dir().ok_or("no home folder")?;
-        let main = home.join(".Trash");
-        let mut dirs = vec![main.clone()];
-        // External volumes keep a per-user trash in /Volumes/<name>/.Trashes/<uid>.
-        // SAFETY: getuid has no preconditions.
-        let uid = unsafe { libc::getuid() };
-        for e in fs::read_dir("/Volumes").into_iter().flatten().flatten() {
-            let p = e.path().join(".Trashes").join(uid.to_string());
-            if p.is_dir() {
-                dirs.push(p);
-            }
-        }
+        let dirs = trash_dirs()?;
+        let main = dirs[0].clone();
         let mut out = Vec::new();
         let mut error = None;
         for dir in dirs {
@@ -1294,14 +1731,182 @@ pub mod bin {
         Err("On macOS, use Put Back in the Finder: Reveal opens the item in the Trash.".into())
     }
 
+    /// The user's Trash first, then the one each mounted volume keeps for this user.
+    #[cfg(target_os = "macos")]
+    fn trash_dirs() -> Result<Vec<PathBuf>, String> {
+        let home = std::env::home_dir().ok_or("no home folder")?;
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let volumes = std::fs::read_dir("/Volumes")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path());
+        let mut dirs = mac_trash_dirs(&home, volumes, uid);
+        // The user's own Trash stays even when it cannot be read: `list` reports why.
+        let own = dirs[0].clone();
+        dirs.retain(|d| *d == own || d.is_dir());
+        Ok(dirs)
+    }
+
+    /// External volumes keep a per-user trash in `<volume>/.Trashes/<uid>`.
+    #[cfg(any(target_os = "macos", test))]
+    fn mac_trash_dirs(
+        home: &Path,
+        volumes: impl Iterator<Item = PathBuf>,
+        uid: u32,
+    ) -> Vec<PathBuf> {
+        let mut dirs = vec![home.join(".Trash")];
+        dirs.extend(volumes.map(|v| v.join(".Trashes").join(uid.to_string())));
+        dirs
+    }
+
+    /// Deleting for good is only ever done to something that lies directly in a Trash folder.
+    #[cfg(any(target_os = "macos", test))]
+    fn is_trashed(path: &Path, trash_dirs: &[PathBuf]) -> bool {
+        path.file_name().is_some()
+            && path
+                .parent()
+                .is_some_and(|dir| trash_dirs.iter().any(|t| t == dir))
+    }
+
     #[cfg(target_os = "macos")]
     pub fn purge(items: &[Item]) -> Result<(), String> {
+        let dirs = trash_dirs()?;
         for i in items {
             if let Some(p) = &i.path {
+                if !is_trashed(p, &dirs) {
+                    return Err(format!("{} is not in the Trash", p.display()));
+                }
                 super::ops::delete_permanently(p)?;
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn freedesktop_data_sits_beside_the_info_folder() {
+            let info = Path::new("/home/u/.local/share/Trash/info/report.tar.gz.trashinfo");
+            assert_eq!(
+                freedesktop_data_path(info),
+                Some(PathBuf::from(
+                    "/home/u/.local/share/Trash/files/report.tar.gz"
+                ))
+            );
+            assert_eq!(
+                freedesktop_data_path(Path::new("/t/info/.hidden.trashinfo")),
+                Some(PathBuf::from("/t/files/.hidden"))
+            );
+            assert_eq!(freedesktop_data_path(Path::new("/t/info/readme.txt")), None);
+            assert_eq!(freedesktop_data_path(Path::new("x.trashinfo")), None);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn freedesktop_data_path_keeps_names_that_are_not_utf8() {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let info = Path::new("/t/info").join(OsStr::from_bytes(b"caf\xE9.trashinfo"));
+            assert_eq!(
+                freedesktop_data_path(&info),
+                Some(Path::new("/t/files").join(OsStr::from_bytes(b"caf\xE9")))
+            );
+        }
+
+        #[test]
+        fn restore_is_refused_as_a_whole_when_a_place_is_taken() {
+            let paths = [PathBuf::from("/d/a.txt"), PathBuf::from("/d/b.txt")];
+            assert_eq!(restore_blocker(&paths, |_| false), None);
+            assert_eq!(restore_blocker(&[], |_| true), None);
+            let taken = restore_blocker(&paths, |p| p.ends_with("b.txt")).unwrap();
+            assert!(taken.starts_with("/d/b.txt already exists"), "{taken}");
+            assert!(taken.ends_with("Nothing was restored."), "{taken}");
+            // Two deleted versions of one file cannot both go back.
+            let twins = [paths[0].clone(), paths[1].clone(), paths[0].clone()];
+            let twice = restore_blocker(&twins, |_| false).unwrap();
+            assert!(twice.contains("/d/a.txt") && twice.contains("one at a time"));
+        }
+
+        #[test]
+        fn restore_blocker_sees_real_files_and_links_to_nothing() {
+            let dir = std::env::temp_dir().join(format!("rustdu-restore-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+            let original = dir.join("report.txt");
+            assert_eq!(
+                restore_blocker(std::slice::from_ref(&original), there),
+                None
+            );
+            std::fs::write(&original, b"newer").unwrap();
+            assert!(restore_blocker(std::slice::from_ref(&original), there).is_some());
+            #[cfg(unix)]
+            {
+                let link = dir.join("link");
+                std::os::unix::fs::symlink("nowhere", &link).unwrap();
+                assert!(restore_blocker(&[link], there).is_some());
+            }
+            assert_eq!(std::fs::read(&original).unwrap(), b"newer");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn restore_errors_say_what_is_in_the_way() {
+            let item = |name: &str| trash::TrashItem {
+                id: name.into(),
+                name: name.into(),
+                original_parent: PathBuf::from("/d"),
+                time_deleted: 0,
+            };
+            let collision = trash::Error::RestoreCollision {
+                path: PathBuf::from("/d/a.txt"),
+                remaining_items: vec![item("a.txt"), item("b.txt")],
+            };
+            assert_eq!(
+                restore_error(&collision),
+                "/d/a.txt already exists: move or rename it, then restore again. 2 items were not restored."
+            );
+            let twins = trash::Error::RestoreTwins {
+                path: PathBuf::from("/d/a.txt"),
+                items: vec![item("a.txt"), item("a.txt")],
+            };
+            assert!(restore_error(&twins).contains("one at a time"));
+        }
+
+        #[test]
+        fn mac_trash_folders_and_what_counts_as_trashed() {
+            let volumes = [
+                PathBuf::from("/Volumes/Backup"),
+                PathBuf::from("/Volumes/USB"),
+            ];
+            let dirs = mac_trash_dirs(Path::new("/Users/me"), volumes.into_iter(), 501);
+            assert_eq!(
+                dirs,
+                [
+                    PathBuf::from("/Users/me/.Trash"),
+                    PathBuf::from("/Volumes/Backup/.Trashes/501"),
+                    PathBuf::from("/Volumes/USB/.Trashes/501"),
+                ]
+            );
+            assert!(is_trashed(Path::new("/Users/me/.Trash/old.txt"), &dirs));
+            assert!(is_trashed(
+                Path::new("/Volumes/USB/.Trashes/501/dir"),
+                &dirs
+            ));
+            // Not the Trash itself, nothing deeper, nothing beside it, nobody else's.
+            assert!(!is_trashed(Path::new("/Users/me/.Trash"), &dirs));
+            assert!(!is_trashed(Path::new("/Users/me/.Trash/dir/inner"), &dirs));
+            assert!(!is_trashed(Path::new("/Users/me/Documents/old.txt"), &dirs));
+            assert!(!is_trashed(
+                Path::new("/Volumes/USB/.Trashes/502/dir"),
+                &dirs
+            ));
+            assert!(!is_trashed(Path::new("/Users/me/.Trash/.."), &dirs));
+        }
     }
 }
 
