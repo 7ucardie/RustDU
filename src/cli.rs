@@ -137,6 +137,15 @@ pub fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// What the command line prints for these arguments, for a host that serves it from its own
+/// process: the Patina suite's MCP server. Help and version are for a terminal and are refused.
+pub fn output(args: &[String]) -> Result<String, String> {
+    match parse(args)? {
+        Parsed::Run(opts) => run(&opts),
+        Parsed::Help | Parsed::Version => Err("help and version are for the terminal".into()),
+    }
+}
+
 fn run(opts: &Opts) -> Result<String, String> {
     let mode = if opts.logical {
         SizeMode::Logical
@@ -908,5 +917,12 @@ mod tests {
         assert!(json.contains("\"name\":\"sub\""), "{json}");
         assert!(json.contains("\"name\":\"two.txt\""), "{json}");
         assert!(run(&opts("/no/such/folder/here")).is_err());
+    }
+
+    #[test]
+    fn output_is_the_command_line_without_a_terminal() {
+        assert!(output(&args("--help")).is_err());
+        assert!(output(&args("--version")).is_err());
+        assert!(output(&args("--frobnicate")).is_err());
     }
 }
