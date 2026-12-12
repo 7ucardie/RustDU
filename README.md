@@ -171,6 +171,8 @@ It needs no GUI libraries, so it builds on a machine without a desktop:
 cargo build --release --no-default-features --bin rustdu-cli
 ```
 
+**Flows:** [docs/FLOWS.md](docs/FLOWS.md) walks through the common questions step by step, alone and together with the other apps in Patina.
+
 ## Build and run
 
 ```sh
