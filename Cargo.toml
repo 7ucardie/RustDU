@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.95"
 description = "See where the disk space goes: folder sizes, permissions, git state and last activity"
 license = "MIT"
+keywords = ["disk-usage", "disk-analyzer", "du", "git", "egui"]
+categories = ["filesystem", "gui"]
 repository = "https://github.com/7ucardie/RustDU"
 
 [dependencies]
