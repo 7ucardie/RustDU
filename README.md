@@ -140,6 +140,37 @@ Access in System Settings › Privacy & Security to include protected locations.
 Git details come from the `git` on your PATH (read-only, `--no-optional-locks`). Without git the branch is
 read from `.git/HEAD` and the dirty state is unknown.
 
+## Command line
+
+`rustdu-cli` is the same scanner without the window: for a terminal, a server over SSH or a script. It prints
+a table, or JSON with `--json`, and like the app it only reads.
+
+```sh
+rustdu-cli ~/code                 # what is in the folder, biggest first
+rustdu-cli --files -n 10 ~        # the ten biggest files anywhere under it
+rustdu-cli --git ~/code           # the git repositories: branch, changes, last commit
+rustdu-cli --volumes              # the volumes and how full they are
+rustdu-cli --json ~/code | jq '.entries[0]'
+```
+
+| Option | Does |
+| --- | --- |
+| `--files` | The biggest files under the folder instead of its contents |
+| `--git` | The git repositories under the folder, biggest first |
+| `--volumes` | The volumes, without a scan |
+| `-n`, `--top N` | How many rows (default 20, `0` for all) |
+| `--logical` | Sizes as file length instead of the space on disk |
+| `--json` | JSON instead of a table; sizes in bytes, dates in Unix seconds |
+
+A remote's user name and password are never printed. While it scans, the count shows on stderr when that is a
+terminal. Exit status: 0 done, 1 the folder could not be read, 2 a wrong option.
+
+It needs no GUI libraries, so it builds on a machine without a desktop:
+
+```sh
+cargo build --release --no-default-features --bin rustdu-cli
+```
+
 ## Build and run
 
 ```sh
@@ -155,6 +186,8 @@ Checks, as CI runs them on Windows, macOS and Linux:
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo clippy --no-default-features --all-targets --locked -- -D warnings   # the command line without the window
+cargo test --no-default-features --locked
 ```
 
 Successful CI runs also store downloadable Windows x64 binaries and installer, an ad-hoc signed
@@ -205,6 +238,7 @@ release with checksums and provenance attestations. A tag with a hyphen makes a 
 ```
 src/main.rs        entry point, optional folder argument
 src/lib.rs         the library: `run` for the standalone app, `App::embedded` for a host window
+src/bin/rustdu-cli.rs, src/cli.rs   the command line: options, tables and JSON, without the window
 src/scan.rs        tree walk (parallel), sizes, permissions per OS, git probe
 src/menu.rs        the menus as data, the row that shows them in the window, the macOS menu bar
 src/gui.rs         window: tree, largest files, git repos, inspector, status bar

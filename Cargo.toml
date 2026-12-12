@@ -7,12 +7,27 @@ description = "See where the disk space goes: folder sizes, permissions, git sta
 license = "MIT"
 repository = "https://github.com/7ucardie/RustDU"
 
+# The window is a feature, on by default; `rustdu-cli` builds without it, so a server or a script
+# needs no GUI libraries: cargo build --release --no-default-features --bin rustdu-cli
+[features]
+default = ["gui"]
+gui = ["dep:chrono", "dep:eframe", "dep:egui_extras", "dep:rfd", "dep:tray-icon", "dep:raw-window-handle", "dep:objc2", "dep:objc2-app-kit"]
+
+[[bin]]
+name = "rustdu"
+path = "src/main.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "rustdu-cli"
+path = "src/bin/rustdu-cli.rs"
+
 [dependencies]
-chrono = "0.4.46"
-eframe = "0.38.0"
-egui_extras = { version = "0.38.0", default-features = false }
+chrono = { version = "0.4.46", optional = true }
+eframe = { version = "0.38.0", optional = true }
+egui_extras = { version = "0.38.0", default-features = false, optional = true }
 rayon = "1.12.0"
-rfd = "0.18.0"
+rfd = { version = "0.18.0", optional = true }
 trash = "5.2.9"
 
 [build-dependencies]
@@ -23,10 +38,10 @@ libc = "0.2.191"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_Security", "Win32_Foundation", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }
-tray-icon = { version = "0.28.0", default-features = false }
-raw-window-handle = "0.6.2"
+tray-icon = { version = "0.28.0", default-features = false, optional = true }
+raw-window-handle = { version = "0.6.2", optional = true }
 
 [target."cfg(target_os = \"macos\")".dependencies]
-tray-icon = { version = "0.28.0", default-features = false }
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+tray-icon = { version = "0.28.0", default-features = false, optional = true }
+objc2 = { version = "0.6.5", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"], optional = true }
