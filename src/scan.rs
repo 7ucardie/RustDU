@@ -112,6 +112,21 @@ impl Tree {
         path
     }
 
+    /// The folder an action on this node is about: the node itself, or the folder a file is in.
+    pub fn folder_of(&self, idx: u32) -> PathBuf {
+        let path = self.path(idx);
+        if self.nodes[idx as usize].is_dir() {
+            return path;
+        }
+        path.parent().map(Path::to_path_buf).unwrap_or(path)
+    }
+
+    /// The path of this node when it is the top folder of a git repository.
+    pub fn repo_folder(&self, idx: u32) -> Option<PathBuf> {
+        let n = &self.nodes[idx as usize];
+        (n.is_dir() && n.is_git).then(|| self.path(idx))
+    }
+
     pub fn percent_of_parent(&self, idx: u32, mode: SizeMode) -> f64 {
         let node = &self.nodes[idx as usize];
         match node.parent {
@@ -1356,6 +1371,33 @@ mod tests {
         assert_eq!(t.nodes[2].parent, None);
         assert!(t.is_under(1, 0));
         assert!(!t.is_under(2, 0));
+    }
+
+    #[test]
+    fn folder_of_is_the_folder_itself_or_the_parent_of_a_file() {
+        let mut root = file("root", 0, 0);
+        root.parent = None;
+        root.kind = Kind::Dir;
+        let mut repo = file("repo", 0, 0);
+        repo.kind = Kind::Dir;
+        repo.is_git = true;
+        let mut link = file("link", 0, 0);
+        link.kind = Kind::Symlink;
+        // A file can carry the flag in a hand-made tree; only folders are repositories.
+        let mut odd = file("odd", 1, 0);
+        odd.is_git = true;
+        let t = Tree {
+            root_path: PathBuf::from("/r"),
+            nodes: vec![root, repo, file("f.txt", 1, 5), link, odd],
+        };
+        assert_eq!(t.folder_of(0), PathBuf::from("/r"));
+        assert_eq!(t.folder_of(1), PathBuf::from("/r/repo"));
+        assert_eq!(t.folder_of(2), PathBuf::from("/r/repo"));
+        assert_eq!(t.folder_of(3), PathBuf::from("/r"));
+        assert_eq!(t.repo_folder(0), None);
+        assert_eq!(t.repo_folder(1), Some(PathBuf::from("/r/repo")));
+        assert_eq!(t.repo_folder(2), None);
+        assert_eq!(t.repo_folder(4), None);
     }
 
     #[test]

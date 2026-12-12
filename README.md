@@ -123,7 +123,7 @@ date. Starting with a folder argument scans that folder instead.
 
 **Menu bar and tray**: RustDU puts an icon in the macOS menu bar and the Windows notification area.
 Closing the window hides the app and keeps the scan in memory; the icon's menu shows the window again or
-quits, and on Windows a left click on the icon shows it too. File › Quit (and ⌘Q on macOS) quit as usual.
+quits, and on Windows a left click on the icon shows it too. File › Quit (RustDU › Quit or ⌘Q on macOS) quits as usual.
 On Linux there is no tray icon: closing the window quits.
 
 **Linux**: Reveal asks the file manager to select the item (over D-Bus, as Nautilus, Dolphin, Nemo and
@@ -140,6 +140,39 @@ Access in System Settings › Privacy & Security to include protected locations.
 Git details come from the `git` on your PATH (read-only, `--no-optional-locks`). Without git the branch is
 read from `.git/HEAD` and the dirty state is unknown.
 
+## Command line
+
+`rustdu-cli` is the same scanner without the window: for a terminal, a server over SSH or a script. It prints
+a table, or JSON with `--json`, and like the app it only reads.
+
+```sh
+rustdu-cli ~/code                 # what is in the folder, biggest first
+rustdu-cli --files -n 10 ~        # the ten biggest files anywhere under it
+rustdu-cli --git ~/code           # the git repositories: branch, changes, last commit
+rustdu-cli --volumes              # the volumes and how full they are
+rustdu-cli --json ~/code | jq '.entries[0]'
+```
+
+| Option | Does |
+| --- | --- |
+| `--files` | The biggest files under the folder instead of its contents |
+| `--git` | The git repositories under the folder, biggest first |
+| `--volumes` | The volumes, without a scan |
+| `-n`, `--top N` | How many rows (default 20, `0` for all) |
+| `--logical` | Sizes as file length instead of the space on disk |
+| `--json` | JSON instead of a table; sizes in bytes, dates in Unix seconds |
+
+A remote's user name and password are never printed. While it scans, the count shows on stderr when that is a
+terminal. Exit status: 0 done, 1 the folder could not be read, 2 a wrong option.
+
+It needs no GUI libraries, so it builds on a machine without a desktop:
+
+```sh
+cargo build --release --no-default-features --bin rustdu-cli
+```
+
+**Flows:** [docs/FLOWS.md](docs/FLOWS.md) walks through the common questions step by step, alone and together with the other apps in Patina.
+
 ## Build and run
 
 ```sh
@@ -155,6 +188,8 @@ Checks, as CI runs them on Windows, macOS and Linux:
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo clippy --no-default-features --all-targets --locked -- -D warnings   # the command line without the window
+cargo test --no-default-features --locked
 ```
 
 Successful CI runs also store downloadable Windows x64 binaries and installer, an ad-hoc signed
@@ -204,10 +239,22 @@ release with checksums and provenance attestations. A tag with a hyphen makes a 
 
 ```
 src/main.rs        entry point, optional folder argument
+src/lib.rs         the library: `run` for the standalone app, `App::embedded` for a host window
+src/bin/rustdu-cli.rs, src/cli.rs   the command line: options, tables and JSON, without the window
 src/scan.rs        tree walk (parallel), sizes, permissions per OS, git probe
+src/menu.rs        the menus as data, the row that shows them in the window, the macOS menu bar
 src/gui.rs         window: tree, largest files, git repos, inspector, status bar
 src/cache.rs       the last scan, kept in the user's cache folder for the next launch
 src/tray.rs        menu bar icon on macOS and notification area icon on Windows
 assets/            icon (png for macOS and the window, ico for Windows)
 packaging/         macOS .app script and entitlements, Windows Inno Setup installer, Linux .deb and tarball
 ```
+
+RustDU is also a library: the [Patina](https://github.com/7ucardie/Patina) suite shows it as one section of
+its window, next to Redline and Hangar. There the host owns the window, the tray icon and the theme, and
+two extra actions appear on a right-click of a row and in the inspector: "Inspect in Redline" (the processes
+running from, working in or holding a file open in that folder; for a file, the folder it is in) and, on a
+git repository, "Inspect in Hangar" (the project the folder belongs to).
+
+The menus (File, Edit, View, Help) are in the menu bar at the top of the screen on macOS and in a row inside
+the window on Windows and Linux. Inside Patina, RustDU draws no menu: the suite shows them.
