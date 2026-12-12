@@ -2,6 +2,9 @@
 //! asks for its folder panel, and quits when told to or when Patina goes away. Both Patinas are
 //! played: one of revision 1, which shows panels, and one of revision 0 (Patina 0.2.0).
 
+// The module is part of the window: a build without it has no module to test.
+#![cfg(feature = "gui")]
+
 use rustdu::module::{self, FromModule, ToModule};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};

@@ -36,6 +36,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # rustdu-cli must keep building without the window and its GUI libraries.
+      - run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
+      - run: cargo test --no-default-features --locked
       - name: Installer builds (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
