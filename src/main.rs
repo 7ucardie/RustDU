@@ -1,11 +1,6 @@
 // No console window on Windows: this is a GUI-only app.
 #![windows_subsystem = "windows"]
 
-mod cache;
-mod gui;
-mod scan;
-mod tray;
-
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,5 +9,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
-    gui::run(start)
+    rustdu::run(start)
 }

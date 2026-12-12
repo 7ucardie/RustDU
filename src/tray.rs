@@ -61,6 +61,23 @@ mod imp {
         if !native::init(cc) {
             return None;
         }
+        // muda has one handler for every menu of the process, so the menu bar's clicks arrive here
+        // too. Set before the icon is made: the menu bar must work when the icon cannot be shown.
+        let ctx = cc.egui_ctx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            #[cfg(target_os = "macos")]
+            if crate::menu::deliver(&event.id.0) {
+                ctx.request_repaint();
+                return;
+            }
+            // A hidden window gets no frames, so it is brought back from here rather than from the
+            // frame loop; quitting also goes through a frame, to close the same way as File › Quit.
+            if event.id.0 == "quit" {
+                request_quit();
+            }
+            native::show();
+            ctx.request_repaint();
+        })));
         let menu = Menu::new();
         menu.append_items(&[
             &MenuItem::with_id("show", "Show RustDU", true, None),
@@ -77,16 +94,6 @@ mod imp {
         )?
         .build()
         .ok()?;
-        // A hidden window gets no frames, so it is brought back from these handlers rather than
-        // from the frame loop; quitting also goes through a frame, to close the same way as File › Quit.
-        let ctx = cc.egui_ctx.clone();
-        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            if event.id.0 == "quit" {
-                request_quit();
-            }
-            native::show();
-            ctx.request_repaint();
-        })));
         if cfg!(windows) {
             let ctx = cc.egui_ctx.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
