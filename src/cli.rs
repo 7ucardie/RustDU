@@ -705,6 +705,7 @@ mod tests {
     fn node(name: &str, parent: Option<u32>, kind: Kind, size: u64) -> Node {
         Node {
             name: name.into(),
+            raw_name: None,
             parent,
             children: vec![],
             kind,

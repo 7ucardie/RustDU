@@ -31,4 +31,18 @@ most Windows-only mistakes.
 - A menu item exists once, in `COMMANDS` and `App::menus` (src/gui.rs): the macOS menu bar, the row in the
   window on Windows and Linux, and Patina all show that data. On macOS a shortcut with ⌘ is delivered by the
   menu bar, so `handle_input` must not handle it too (`menu::native_delivers`).
+- What can be done to the selection is one list, `App::item_menu`: it is the Edit menu, the right-click
+  menu of every row, and (the items in `INSPECTOR_ITEMS`) the inspector's buttons, and all of them act
+  through `menu_action`, which ignores an item that is disabled. A new action for an item is a line there,
+  never a button or a context-menu entry of its own. Table cells are not selectable text, so a click on a
+  name reaches its row; the inspector's text is.
+- src/module.rs is the Patina suite's module protocol, copied verbatim from Patina: never edit it here
+  alone; change it in Patina and copy it into every module. `rustdu --patina-module` serves `App::embedded`
+  through it (`serve_module` in src/gui.rs), before any window or tray icon is made; served, RustDU takes
+  its look from Patina. File panels go through `module::ask` and come back through `module::answer` in
+  `logic`, never rfd directly: rfd in RustDU's own window, Patina's panel as a module, so the same code
+  runs in both. tests/module.rs runs the binary as a module: hello, a first frame, a panel, Quit.
+- docs/reference/stability.md lists what 1.0 promises: the command line, where the cache lives and that it
+  is versioned and disposable, the library names in src/lib.rs, the menu ids. A change to any of those
+  updates that document in the same commit.
 - Comment only the why. Update README.md when a column, action or script changes.

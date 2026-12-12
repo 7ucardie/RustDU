@@ -11,11 +11,14 @@ pub mod cli;
 mod gui;
 #[cfg(feature = "gui")]
 pub mod menu;
+/// The Patina suite's module protocol, the same file in Patina and in every module.
+#[cfg(feature = "gui")]
+pub mod module;
 mod scan;
 #[cfg(feature = "gui")]
 mod tray;
 
 #[cfg(feature = "gui")]
-pub use gui::{App, Link, run};
+pub use gui::{App, Link, run, serve_module};
 #[cfg(feature = "gui")]
 pub use menu::{Menu, MenuItem};
