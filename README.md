@@ -255,6 +255,13 @@ amd64), signs and notarizes the macOS bundles with the `MACOS_CERT_P12`, `MACOS_
 `APPLE_TEAM_ID`, `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` secrets, and publishes a GitHub
 release with checksums and provenance attestations. A tag with a hyphen makes a pre-release.
 
+## Bills of materials
+
+Every CI run stores what the build is made of under its Artifacts (`bom`): an SBOM and a CBOM (the
+cryptography the crates and the system programs bring), CycloneDX 1.7, and the SBOM again in 1.6 for
+tools that read no newer. They come from Patina's action, `.github/actions/bom`, pinned to a commit;
+see [Patina's README](https://github.com/7ucardie/Patina#bills-of-materials). Releases attach them as `rustdu-<version>.sbom.cdx.json` and so on, listed in `SHA256SUMS`.
+
 ## Layout
 
 ```
