@@ -255,6 +255,16 @@ amd64), signs and notarizes the macOS bundles with the `MACOS_CERT_P12`, `MACOS_
 `APPLE_TEAM_ID`, `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` secrets, and publishes a GitHub
 release with checksums and provenance attestations. A tag with a hyphen makes a pre-release.
 
+## Part of the Patina suite
+
+RustDU works on its own, and is one of the apps of the [Patina suite](https://7ucardie.github.io/Patina/):
+Redline (processes), RustDU (disk), Hangar (AI coding projects), Ignition (startup items), Spare
+(backups), Relay (network), Scout (what stands out), Lookout (other computers and clusters) and
+Contain (acting, after asking). [Patina](https://github.com/7ucardie/Patina) runs them in one window,
+with one menu bar and links from one app to another. In RustDU on its own, Help › The Patina Suite… lists the
+others, opens the ones you have installed and links to the download of the rest; inside Patina it is
+not shown. The list is src/suite.rs, the same file in every app.
+
 ## Bills of materials
 
 Every CI run stores what the build is made of under its Artifacts (`bom`): an SBOM and a CBOM (the

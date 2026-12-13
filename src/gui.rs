@@ -186,6 +186,8 @@ enum Command {
     Theme(&'static str),
     /// A line of the Help menu: text to read, nothing to do.
     Info(u8),
+    /// The other apps of the Patina suite, for the app on its own.
+    Suite,
 }
 
 const COMMANDS: &[(&str, Command)] = &[
@@ -216,6 +218,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("help.select", Command::Info(2)),
     ("help.open", Command::Info(3)),
     ("help.context", Command::Info(4)),
+    (crate::suite::MENU_ID, Command::Suite),
 ];
 
 impl Command {
@@ -336,6 +339,9 @@ pub struct App {
     /// The menu bar at the top of the screen, for the standalone app.
     #[cfg(target_os = "macos")]
     native_menu: Option<menu::Native>,
+    /// The suite window, and the app bundles found when it opened.
+    suite_open: bool,
+    suite_found: Option<Vec<Option<PathBuf>>>,
 }
 
 impl App {
@@ -397,6 +403,8 @@ impl App {
             links: Vec::new(),
             #[cfg(target_os = "macos")]
             native_menu: None,
+            suite_open: false,
+            suite_found: None,
         }
     }
 
@@ -1560,6 +1568,9 @@ impl App {
         }
         self.trash_dialog(&ctx);
         self.bin_dialog(&ctx);
+        if !self.embedded {
+            crate::suite::window(&ctx, &mut self.suite_open, "RustDU", &mut self.suite_found);
+        }
     }
 
     /// The menus for the state the app is in now. Cheap: called every frame.
@@ -1626,7 +1637,7 @@ impl App {
                     .collect(),
             }));
         }
-        let help = [
+        let mut help: Vec<MenuItem> = [
             format!("RustDU {VERSION}"),
             "Drop a folder on the window to scan it.".to_string(),
             "Click selects, ⌘/Ctrl-click adds, Shift-click selects a range.".to_string(),
@@ -1637,6 +1648,11 @@ impl App {
         .enumerate()
         .map(|(i, text)| item(Command::Info(i as u8), text, false))
         .collect();
+        // Patina already is the suite.
+        if !self.embedded {
+            help.push(MenuItem::Separator);
+            help.push(item(Command::Suite, crate::suite::MENU_LABEL, true));
+        }
         [
             ("File", file),
             ("Edit", edit),
@@ -1777,6 +1793,7 @@ impl App {
                 }
             }
             Command::Info(_) => {}
+            Command::Suite => self.suite_open = !self.embedded,
         }
     }
 
