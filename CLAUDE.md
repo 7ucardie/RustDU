@@ -45,4 +45,6 @@ most Windows-only mistakes.
 - docs/reference/stability.md lists what 1.0 promises: the command line, where the cache lives and that it
   is versioned and disposable, the library names in src/lib.rs, the menu ids. A change to any of those
   updates that document in the same commit.
+- src/suite.rs is the Patina suite as an app on its own shows it, the same file in every app: change
+  it in all of them at once. Its window and entry are only in the standalone window, never embedded.
 - Comment only the why. Update README.md when a column, action or script changes.

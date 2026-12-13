@@ -15,6 +15,11 @@ pub mod menu;
 #[cfg(feature = "gui")]
 pub mod module;
 mod scan;
+/// The rest of the Patina suite, as the window on its own shows it: the same file in every app of
+/// the suite, of which RustDU uses only a part, hence the allow.
+#[cfg(feature = "gui")]
+#[allow(dead_code)]
+mod suite;
 #[cfg(feature = "gui")]
 mod tray;
 
