@@ -9,6 +9,6 @@ case "$version" in
 esac
 # Only the [package] version: the first line of that shape in the file.
 perl -0pi -e 's/^version = "[^"]*"/version = "'"$version"'"/m' "$root/Cargo.toml"
-perl -0pi -e 's/(name = "rustdu"\nversion = ")[^"]*/${1}'"$version"'/' "$root/Cargo.lock"
+perl -0pi -e 's/(name = "patina-rustdu"\nversion = ")[^"]*/${1}'"$version"'/' "$root/Cargo.lock"
 grep -qx "version = \"$version\"" "$root/Cargo.toml"
-grep -A1 -x 'name = "rustdu"' "$root/Cargo.lock" | grep -qx "version = \"$version\""
+grep -A1 -x 'name = "patina-rustdu"' "$root/Cargo.lock" | grep -qx "version = \"$version\""

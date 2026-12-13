@@ -44,8 +44,9 @@ next scan. Old caches are never migrated.
 
 ### The library
 
-The crate is also a library, used by the [Patina](https://github.com/7ucardie/Patina) suite. These names
-and their signatures are the promise:
+The crate is also a library, used by the [Patina](https://github.com/7ucardie/Patina) suite. The package is
+`patina-rustdu` (on crates.io too); the library is `rustdu`, so code says `rustdu::`. These names and their
+signatures are the promise:
 
 ```rust
 pub fn run(start: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>;

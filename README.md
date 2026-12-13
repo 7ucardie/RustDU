@@ -69,6 +69,17 @@ sha256sum --check --ignore-missing SHA256SUMS      # macOS: shasum -a 256 --chec
 gh attestation verify rustdu-<version>-linux-amd64.deb --repo 7ucardie/RustDU
 ```
 
+**From crates.io**, as `patina-rustdu` (the name `rustdu` there belongs to another project); the programs
+are still called `rustdu` and `rustdu-cli`:
+
+```sh
+cargo install patina-rustdu                                              # the window and rustdu-cli
+cargo install patina-rustdu --no-default-features --bin rustdu-cli       # only the command line, no GUI libraries
+```
+
+A version reaches crates.io after its release has been tried: Actions › Publish › Run workflow publishes the
+commit of the release whose version is in Cargo.toml, and refuses when that release is not published yet.
+
 Or build it yourself: see [Build and run](#build-and-run).
 
 ## What it shows
