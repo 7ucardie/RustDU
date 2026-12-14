@@ -54,8 +54,9 @@ Download the file for your system from the [latest release](https://github.com/7
 | Debian, Ubuntu | `rustdu-<version>-linux-amd64.deb` or `-arm64.deb` | `sudo apt install ./rustdu-<version>-linux-amd64.deb` |
 | Other Linux | `rustdu-<version>-linux-amd64.tar.gz` or `-arm64.tar.gz` | `tar -xzf rustdu-<version>-linux-amd64.tar.gz -C ~/.local --strip-components=1` |
 
-**macOS**: a release whose notes say its builds are not signed with a Developer ID is stopped by Gatekeeper
-on first start. Allow it once under System Settings › Privacy & Security › Open Anyway.
+**macOS**: releases from 0.5.1 on are signed with a Developer ID and notarized, so Gatekeeper opens them
+without asking. An older release whose notes say its builds are not signed is stopped on first start: allow
+it once under System Settings › Privacy & Security › Open Anyway.
 
 **Windows**: the binaries are not code-signed, so SmartScreen may ask before the first run.
 
