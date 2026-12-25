@@ -76,7 +76,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
             arch: arm64
     # Building and signing give the same files on either Mac; testing on Apple silicon is done before.
-    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt == 2 && 'macos-15-intel' || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt == 2 && 'macos-15-intel' || matrix.os == 'macos-latest' && fromJSON(vars.MAC_RUNNER || '"macos-latest"') || matrix.os }}
     steps:
       - name: Check macOS release secrets
         id: secrets
