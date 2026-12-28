@@ -76,7 +76,8 @@ jobs:
             target: aarch64-unknown-linux-gnu
             arch: arm64
     # Building and signing give the same files on either Mac; testing on Apple silicon is done before.
-    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt == 2 && 'macos-15-intel' || matrix.os == 'macos-latest' && fromJSON(vars.MAC_RUNNER || '"macos-latest"') || matrix.os }}
+    # Our own Mac only runs what the owner started: his own pull request, from this repository. Anyone else gets GitHub's.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt == 2 && 'macos-15-intel' || matrix.os == 'macos-latest' && fromJSON(github.actor == github.repository_owner && vars.MAC_RUNNER || '"macos-latest"') || matrix.os }}
     steps:
       - name: Check macOS release secrets
         id: secrets
