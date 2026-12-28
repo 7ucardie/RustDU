@@ -142,13 +142,7 @@ mod imp {
             if let Some(mtm) = MainThreadMarker::new() {
                 let app = NSApplication::sharedApplication(mtm);
                 app.unhide(None);
-                // macOS 14 replaced the forceful call with `activate`; the bundle still supports 11.
-                if objc2::available!(macos = 14.0) {
-                    app.activate();
-                } else {
-                    #[allow(deprecated)]
-                    app.activateIgnoringOtherApps(true);
-                }
+                app.activate();
             }
         }
     }

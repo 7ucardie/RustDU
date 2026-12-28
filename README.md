@@ -42,6 +42,8 @@ permissions, owners, git state and last activity. Rust and egui, for macOS, Wind
 
 ## Install
 
+On a Mac, the app needs macOS 26 or newer.
+
 Download the file for your system from the [latest release](https://github.com/7ucardie/RustDU/releases/latest).
 `<version>` below is the release number, such as `0.3.2`.
 
