@@ -2608,7 +2608,7 @@ impl App {
                             kv(ui, "On disk", size(n.allocated));
                             kv(ui, "Logical", size(n.logical));
                             if n.logical > n.allocated && n.allocated > 0 {
-                                kv(ui, "Saved by compression", size(n.logical - n.allocated));
+                                kv(ui, "Saved on disk", size(n.logical - n.allocated));
                             }
                             if idx != 0 {
                                 kv(ui, "Of parent", percent(tree.percent_of_parent(idx, mode)));
