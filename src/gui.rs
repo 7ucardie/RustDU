@@ -3220,14 +3220,47 @@ pub fn ago(secs: i64, now: i64) -> String {
 
 /// Local date and time, "2026-11-01 16:45".
 pub fn absolute(secs: i64) -> String {
-    use chrono::TimeZone;
-    if secs <= 0 {
-        return "—".into();
+    match local_time(secs) {
+        Some([y, mo, d, h, mi]) if secs > 0 => format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}"),
+        _ => "—".into(),
     }
-    chrono::Local
-        .timestamp_opt(secs, 0)
-        .single()
-        .map_or_else(|| "—".into(), |d| d.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// Year, month, day, hour and minute in this computer's time zone.
+#[cfg(unix)]
+fn local_time(secs: i64) -> Option<[i32; 5]> {
+    let secs = libc::time_t::try_from(secs).ok()?;
+    // SAFETY: tm is plain data for which zero is valid, and localtime_r only writes into it.
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut t) }.is_null() {
+        return None;
+    }
+    Some([
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+    ])
+}
+
+#[cfg(windows)]
+fn local_time(secs: i64) -> Option<[i32; 5]> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // Windows counts 100 ns from 1601.
+    let ticks = secs.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: SYSTEMTIME is plain data for which zero is valid; a null time zone means the current one.
+    let (mut utc, mut t): (SYSTEMTIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        FileTimeToSystemTime(&file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut t) != 0
+    };
+    ok.then(|| [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute].map(i32::from))
 }
 
 /// Select the item in Finder, Explorer or the Linux file manager.
@@ -3340,6 +3373,26 @@ fn open_terminal(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_date_in_local_time() {
+        // 2026-07-01 12:30 UTC: every time zone is within 14 hours of it, on a quarter of an hour.
+        let text = absolute(1_782_909_000);
+        assert!(
+            ["2026-06-30 ", "2026-07-01 ", "2026-07-02 "]
+                .iter()
+                .any(|day| text.starts_with(day)),
+            "{text}"
+        );
+        assert!(
+            [":00", ":15", ":30", ":45"]
+                .iter()
+                .any(|m| text.ends_with(m)),
+            "{text}"
+        );
+        assert_eq!(absolute(0), "—");
+        assert_eq!(absolute(i64::MAX), "—");
+    }
 
     fn menu_ids(menus: &[Menu]) -> Vec<String> {
         fn walk(items: &[MenuItem], out: &mut Vec<String>) {
