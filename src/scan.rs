@@ -70,7 +70,8 @@ pub struct Node {
     pub gid: u32,
     /// Windows file attributes. Unix: 0.
     pub attrs: u32,
-    pub git: Option<GitInfo>,
+    /// Boxed: only repos have it, and a scan keeps millions of nodes in memory.
+    pub git: Option<Box<GitInfo>>,
 }
 
 impl Node {
@@ -1974,6 +1975,14 @@ pub mod bin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_node_stays_small() {
+        // A scan keeps one per file, millions of them: what few nodes have goes in a Box.
+        let size = std::mem::size_of::<Node>();
+        assert!(size <= 200, "a node takes {size} bytes");
+    }
 
     /// What a repository's own config can make git run must not run because someone looks at it.
     #[cfg(unix)]
