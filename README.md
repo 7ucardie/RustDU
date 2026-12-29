@@ -119,7 +119,7 @@ and Empty, each behind a confirmation. Restore is all or nothing: when something
 came from, nothing is restored and the message names what is in the way.
 
 **Inspector** (right): all of the above for the selection, plus octal mode, uid/gid, whether you can write,
-compression savings, and the Edit menu's actions for it as buttons: Copy Path, Reveal in Finder (Show in
+what it saves on disk (compression, sparse files), and the Edit menu's actions for it as buttons: Copy Path, Reveal in Finder (Show in
 Explorer, Show in File Manager), Open Terminal Here, Scan This Folder, Move to…, Move to Trash…. With several
 items selected it shows their combined size and counts. Its text can be selected and copied; the text in
 the tables cannot, so that a click on a name selects its row.
