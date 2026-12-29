@@ -604,9 +604,10 @@ pub fn count(n: u64) -> String {
 }
 
 pub fn ago(now: i64, then: i64) -> String {
-    let s = (now - then).max(0);
+    let s = now - then;
     match s {
-        0..60 => "just now".into(),
+        ..=-3600 => "in the future".into(),
+        -3599..60 => "just now".into(),
         60..3600 => plural(s / 60, "minute"),
         3600..86_400 => plural(s / 3600, "hour"),
         86_400..2_592_000 => plural(s / 86_400, "day"),
@@ -901,6 +902,8 @@ mod tests {
         assert_eq!(size(1_400_000_000), "1.4 GB");
         assert_eq!(count(1_234_567), "1,234,567");
         assert_eq!(ago(100, 100), "just now");
+        assert_eq!(ago(100, 105), "just now");
+        assert_eq!(ago(100, 86_500), "in the future");
         assert_eq!(ago(3700, 0), "1 hour ago");
         assert_eq!(ago(40 * 86_400, 0), "1 month ago");
         assert_eq!(json_str("a\u{1}\\"), "\"a\\u0001\\\\\"");

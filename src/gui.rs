@@ -3208,7 +3208,9 @@ pub fn ago(secs: i64, now: i64) -> String {
         }
     };
     match d {
-        i64::MIN..=59 => "just now".into(),
+        // An hour of slack: another machine's clock, or a file written since `now`.
+        i64::MIN..=-3600 => "in the future".into(),
+        -3599..=59 => "just now".into(),
         60..=3599 => plural(d / 60, "minute"),
         3600..=86_399 => plural(d / 3600, "hour"),
         86_400..=172_799 => "yesterday".into(),
@@ -3806,6 +3808,8 @@ mod tests {
         let now = 1_700_000_000;
         assert_eq!(ago(0, now), "—");
         assert_eq!(ago(now - 5, now), "just now");
+        assert_eq!(ago(now + 5, now), "just now");
+        assert_eq!(ago(now + 86_400, now), "in the future");
         assert_eq!(ago(now - 120, now), "2 minutes ago");
         assert_eq!(ago(now - 3600, now), "1 hour ago");
         assert_eq!(ago(now - 90_000, now), "yesterday");
