@@ -20,6 +20,10 @@ most Windows-only mistakes.
 
 ## Rules
 
+- Code by [ponytail](https://github.com/DietrichGebert/ponytail): the smallest change that fully solves the task.
+  In this order: leave it out, reuse what is here, std or macOS itself, a crate already in Cargo.toml, and only
+  then new code. No new dependency for a few lines, no option or abstraction nobody asked for; deleting beats
+  adding. Never cut checks on input from outside, errors that would lose data, security, accessibility or tests.
 - The scanner never follows symlinks and never writes. Everything that changes files is a separate action
   behind a dialog: Move to…, Move to Trash…, and Restore, Delete permanently and Empty in the Trash view.
 - The last scan is cached in the user's cache folder (src/cache.rs), never inside the scanned tree. Bump

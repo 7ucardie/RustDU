@@ -80,8 +80,8 @@ cargo install patina-rustdu                                              # the w
 cargo install patina-rustdu --no-default-features --bin rustdu-cli       # only the command line, no GUI libraries
 ```
 
-A version reaches crates.io after its release has been tried: Actions › Publish › Run workflow publishes the
-commit of the release whose version is in Cargo.toml, and refuses when that release is not published yet.
+A version reaches crates.io after its release has been tried: Patina's [Publish apps](https://github.com/7ucardie/Patina/actions/workflows/publish-apps.yml)
+publishes the commit of the latest release.
 
 Or build it yourself: see [Build and run](#build-and-run).
 
