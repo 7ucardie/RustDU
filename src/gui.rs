@@ -638,7 +638,7 @@ impl App {
                 if let Some(t) = &mut self.tree
                     && let Some(n) = t.nodes.get_mut(idx as usize)
                 {
-                    n.git = Some(info);
+                    n.git = Some(Box::new(info));
                     self.git_done += 1;
                     if matches!(self.sort.col, Col::Git) {
                         self.rows_dirty = true;
