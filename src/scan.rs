@@ -1977,7 +1977,6 @@ mod tests {
     use super::*;
 
     /// What a repository's own config can make git run must not run because someone looks at it.
-    #[cfg(unix)]
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_node_stays_small() {
@@ -1986,6 +1985,7 @@ mod tests {
         assert!(size <= 200, "a node takes {size} bytes");
     }
 
+    #[cfg(unix)]
     #[test]
     fn looking_at_a_repository_runs_nothing_it_names() {
         use std::os::unix::fs::PermissionsExt;
