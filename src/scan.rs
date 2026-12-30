@@ -741,32 +741,34 @@ pub fn git_available() -> bool {
     })
 }
 
-/// The git dir holding the repo's shared config; `None` when the folder has no `.git`.
+/// The git dir holding the repo's shared config; `None` when the folder has no `.git`, or one that
+/// cannot be read the way git reads it (so the repo is treated as unsafe rather than checked elsewhere).
 fn gitdir(dir: &Path) -> Option<PathBuf> {
     let dotgit = dir.join(".git");
-    if dotgit.is_dir() {
-        return Some(dotgit);
+    let g = if dotgit.is_dir() {
+        dotgit
+    } else {
+        // Worktrees and submodules: `.git` is a file pointing at the real git dir, after exactly `gitdir: `.
+        let s = fs::read(&dotgit).ok()?;
+        dir.join(written_path(s.strip_prefix(b"gitdir: ")?)?)
+    };
+    // Git takes the config from the dir `commondir` names, in a `.git` folder as much as in a worktree's.
+    match fs::read(g.join("commondir")) {
+        Ok(c) => Some(g.join(written_path(&c)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(g),
+        Err(_) => None,
     }
-    if !dotgit.is_file() {
-        return None;
-    }
-    // Worktrees and submodules: `.git` is a file pointing at the real git dir. Git reads it as bytes:
-    // the prefix is exactly `gitdir: `, trailing newlines go, and the rest is the path as written.
-    // Anything else is unknown (None), so the repo is treated as unsafe rather than checked elsewhere.
-    let s = fs::read(&dotgit).ok()?;
-    let target = s.strip_prefix(b"gitdir: ")?;
-    let end = target
+}
+
+/// A path as git reads it from a file: as bytes, trailing newlines gone, the rest as written.
+fn written_path(bytes: &[u8]) -> Option<&str> {
+    let end = bytes
         .iter()
         .rposition(|&b| b != b'\n' && b != b'\r')
         .map_or(0, |i| i + 1);
-    let target = std::str::from_utf8(&target[..end])
+    std::str::from_utf8(&bytes[..end])
         .ok()
-        .filter(|t| !t.is_empty())?;
-    let g = dir.join(target);
-    Some(match fs::read_to_string(g.join("commondir")) {
-        Ok(c) => g.join(c.trim()),
-        Err(_) => g,
-    })
+        .filter(|t| !t.is_empty())
 }
 
 /// Whether git may run on this repo: its shared config must be readable as UTF-8 (git accepts other
@@ -2044,6 +2046,35 @@ mod tests {
         }
         git_info(&repo);
         assert!(!ran.exists(), "git fetched the missing commit");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Git reads the config of the dir `commondir` names, from a `.git` folder too: a clean `.git/config`
+    /// next to it says nothing.
+    #[test]
+    fn the_config_checked_is_the_one_git_reads() {
+        let dir =
+            std::env::temp_dir().join(format!("rustdu-commondir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("common")).unwrap();
+        fs::write(dir.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        fs::write(
+            dir.join("common/config"),
+            "[filter \"x\"]\n\tclean = run-me\n",
+        )
+        .unwrap();
+        assert!(repo_config_is_safe(&dir));
+        let commondir = dir.join(".git/commondir");
+        fs::write(&commondir, "../common\r\n").unwrap();
+        assert_eq!(gitdir(&dir), Some(dir.join(".git/../common")));
+        assert!(!repo_config_is_safe(&dir));
+        // Git keeps the rest as written, a leading space too.
+        fs::write(&commondir, " ../common\n").unwrap();
+        assert_eq!(gitdir(&dir), Some(dir.join(".git").join(" ../common")));
+        assert!(!repo_config_is_safe(&dir));
+        fs::write(&commondir, b"\xff\n").unwrap();
+        assert_eq!(gitdir(&dir), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
