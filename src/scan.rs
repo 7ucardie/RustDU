@@ -744,20 +744,32 @@ pub fn git_available() -> bool {
 /// The git dir holding the repo's shared config; `None` when the folder has no `.git`, or one that
 /// cannot be read the way git reads it (so the repo is treated as unsafe rather than checked elsewhere).
 fn gitdir(dir: &Path) -> Option<PathBuf> {
-    let dotgit = dir.join(".git");
-    let g = if dotgit.is_dir() {
-        dotgit
-    } else {
-        // Worktrees and submodules: `.git` is a file pointing at the real git dir, after exactly `gitdir: `.
-        let s = fs::read(&dotgit).ok()?;
-        dir.join(written_path(s.strip_prefix(b"gitdir: ")?)?)
-    };
+    let g = dot_git(dir)?;
     // Git takes the config from the dir `commondir` names, in a `.git` folder as much as in a worktree's.
     match fs::read(g.join("commondir")) {
         Ok(c) => Some(g.join(written_path(&c)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(g),
         Err(_) => None,
     }
+}
+
+/// The git dir this folder's own `.git` is, or names.
+fn dot_git(dir: &Path) -> Option<PathBuf> {
+    let dotgit = dir.join(".git");
+    if dotgit.is_dir() {
+        return Some(dotgit);
+    }
+    // Worktrees and submodules: `.git` is a file pointing at the real git dir, after exactly `gitdir: `.
+    let s = fs::read(&dotgit).ok()?;
+    Some(dir.join(written_path(s.strip_prefix(b"gitdir: ")?)?))
+}
+
+/// Whether `found`, the git dir git itself arrives at from `dir`, is the one whose config was checked.
+/// Git passes over a `.git` it does not accept and takes the folder itself, or a parent, instead.
+fn is_own_git_dir(dir: &Path, found: Option<String>) -> bool {
+    let ours = dot_git(dir).and_then(|g| fs::canonicalize(g).ok());
+    let theirs = found.and_then(|f| fs::canonicalize(f.trim_end_matches(['\n', '\r'])).ok());
+    ours.is_some() && ours == theirs
 }
 
 /// A path as git reads it from a file: as bytes, trailing newlines gone, the rest as written.
@@ -832,7 +844,7 @@ pub fn git_info(dir: &Path) -> GitInfo {
         info.subject = subject.to_string();
     }
     // status runs the filters a repo's config defines, and a submodule has a config of its own.
-    if repo_config_is_safe(dir) {
+    if repo_config_is_safe(dir) && is_own_git_dir(dir, git(&["rev-parse", "--absolute-git-dir"])) {
         info.changed =
             git(&["status", "--porcelain", "--ignore-submodules=dirty"]).map(|s| s.lines().count());
     }
@@ -2047,6 +2059,82 @@ mod tests {
         git_info(&repo);
         assert!(!ran.exists(), "git fetched the missing commit");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Git passes over a `.git` it does not accept and takes the folder itself, or a parent, for the
+    /// repository: a config nobody checked, so status must not run there.
+    #[cfg(unix)]
+    #[test]
+    fn status_runs_only_in_the_git_dir_that_was_checked() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rustdu-git-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let git = |repo: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false", "-C"])
+                .arg(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let (ran, script) = (dir.join("ran"), dir.join("run.sh"));
+        // A repository whose status runs `script`, and a clean `.git/config` that is not a git dir.
+        let with_filter = |repo: &std::path::Path| {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q"]);
+            std::fs::write(repo.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+            std::fs::write(repo.join("a.txt"), "one").unwrap();
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "-q", "-m", "one"]);
+            git(
+                repo,
+                &["config", "filter.x.clean", script.to_str().unwrap()],
+            );
+        };
+        let decoy = |at: &std::path::Path| {
+            std::fs::create_dir_all(at.join(".git")).unwrap();
+            std::fs::write(at.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        };
+        let (parent, own) = (dir.join("parent"), dir.join("own"));
+        with_filter(&parent);
+        with_filter(&own);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The same size and another time: git has to read the file, through its filter.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(parent.join("a.txt"), "two").unwrap();
+        std::fs::write(own.join("a.txt"), "two").unwrap();
+
+        // The folder is itself a git dir.
+        for entry in std::fs::read_dir(own.join(".git")).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), own.join(entry.file_name())).unwrap();
+        }
+        git(&own, &["--git-dir=.", "config", "core.worktree", "."]);
+        decoy(&own);
+        assert_eq!(git_info(&own).changed, None);
+        assert!(!ran.exists(), "status ran the folder's own filter");
+
+        // The folder is inside another repository.
+        let sub = parent.join("sub");
+        decoy(&sub);
+        assert_eq!(git_info(&sub).changed, None);
+        assert!(!ran.exists(), "status ran the parent's filter");
+
+        // A worktree's `.git` is a file that names its git dir: it keeps its status.
+        let plain = dir.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        git(&plain, &["init", "-q"]);
+        git(&plain, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&plain, &["worktree", "add", "-q", "../tree"]);
+        assert_eq!(git_info(&dir.join("tree")).changed, Some(0));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Git reads the config of the dir `commondir` names, from a `.git` folder too: a clean `.git/config`
