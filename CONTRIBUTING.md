@@ -51,4 +51,6 @@ Keep a pull request to one change and say what you tested and on which system. D
 `Cargo.toml`: the release pull request does that. How a release is made is described in
 [Build and release](docs/how-to/build-and-release.md).
 
+A first pull request waits until its checks are started by hand. They run on GitHub's own machines.
+
 By contributing you agree that your work is released under the [MIT license](LICENSE).
