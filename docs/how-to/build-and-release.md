@@ -50,4 +50,4 @@ and use **Re-run failed jobs** in the GitHub Actions run. A full rerun also resu
 Published releases are protected from replacement by reruns. To change a published release, use a new tag.
 For local packaging instructions, see [Package and sign](../../README.md#package-and-sign).
 
-Dependabot checks Cargo dependencies and GitHub Actions weekly and opens pull requests for updates.
+The suite's maintenance task updates Cargo dependencies and GitHub Actions three times a week and opens pull requests for them.
